@@ -141,6 +141,8 @@
       <div class="tile" title="Control loop rate measured on the robot (same as the IMU sample rate)"><div class="label">Control rate</div><div class="value"><span id="crate">–</span><span class="unit">Hz</span></div></div>
       <div class="tile" title="Telemetry samples per second arriving at this page"><div class="label">Telemetry rate</div><div class="value"><span id="trate">–</span><span class="unit">Hz</span></div></div>
       <div class="tile"><div class="label">Server link</div><div class="value" id="link">–</div></div>
+      <div class="tile" title="Horizontal distance from the wheel axle to the wall, ToF corrected for pitch"><div class="label">Wall distance</div><div class="value"><span id="wall">–</span><span class="unit">m</span></div></div>
+      <div class="tile" title="valid, or why the last ToF measurement was rejected"><div class="label">ToF</div><div class="value" id="tof">–</div></div>
     </div>
   </section>
 
@@ -169,11 +171,19 @@
   </section>
 
   <section>
+    <div class="head">
+      <h2>Wall distance</h2>
+      <div class="legend"><span style="--c: var(--a)">Corrected (valid only)</span><span style="--c: var(--c)">Raw range</span></div>
+    </div>
+    <canvas id="wallchart"></canvas>
+  </section>
+
+  <section>
     <h2>Log</h2>
     <div class="row">
       <a class="button" href="/api/segway/telemetry.csv" download>Download CSV</a>
     </div>
-    <div class="note">Every sample the robot sends (50 Hz, raw IMU included) is appended to the server's CSV log.
+    <div class="note">Every sample the robot sends (50 Hz, raw IMU and ToF included) is appended to the server's CSV log.
       Charts show the last 10 seconds.</div>
   </section>
 </main>
@@ -188,6 +198,8 @@ const CHARTS = [
   { canvas: $('angle'), series: [['pitch_deg', '--a'], ['target_deg', '--b']], unit: '°', minRange: 10 },
   { canvas: $('rate'), series: [['pitch_rate_dps', '--a'], ['yaw_rate_dps', '--c']], unit: '°/s', minRange: 50 },
   { canvas: $('duty'), series: [['u_left', '--a'], ['u_right', '--c']], unit: '', minRange: 1, fixed: true },
+  { canvas: $('wallchart'), unit: 'm', minRange: 0.5, positive: true,
+    series: [[s => s.tof_x_m, '--a'], [s => s.tof_range_mm == null ? null : s.tof_range_mm / 1000, '--c']] },
 ];
 
 let cmd = null;     // latest command from the server
@@ -353,6 +365,8 @@ function showValues() {
   $('uright').textContent = (s.u_right * 100).toFixed(0);
   $('loop').textContent = s.loop_us;
   $('link').textContent = s.link_ok ? 'ok' : 'lost';
+  $('wall').textContent = s.tof_x_m == null ? '–' : s.tof_x_m.toFixed(3);
+  $('tof').textContent = s.tof_result ? s.tof_result.replace('_', ' ') : '–';
 }
 
 // Round up to 1, 2 or 5 times a power of ten so the scale doesn't jitter
@@ -361,7 +375,10 @@ function niceCeil(v) {
   return [1, 2, 5, 10].find(m => v <= m * p) * p;
 }
 
-function drawChart({ canvas, series, unit, minRange, fixed }) {
+// A series is a sample field name or a function of the sample. null/undefined = no value
+const value = (s, k) => typeof k === 'function' ? k(s) : s[k];
+
+function drawChart({ canvas, series, unit, minRange, fixed, positive }) {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
@@ -377,17 +394,23 @@ function drawChart({ canvas, series, unit, minRange, fixed }) {
 
   let range = minRange;
   if (!fixed) {
-    for (const s of samples) for (const [k] of series) range = Math.max(range, Math.abs(s[k]));
+    for (const s of samples) for (const [k] of series) {
+      const v = value(s, k);
+      if (v != null) range = Math.max(range, Math.abs(v));
+    }
     range = niceCeil(range);
   }
 
   const pad = 6;
-  const y = v => h / 2 - v / range * (h / 2 - pad);
+  // Symmetric around zero, or 0..range for positive-only values
+  const y = positive
+    ? v => h - pad - v / range * (h - 2 * pad)
+    : v => h / 2 - v / range * (h / 2 - pad);
 
   // Zero line and half-range guides
   ctx.lineWidth = 1;
   ctx.strokeStyle = color('--border');
-  for (const v of [-range / 2, 0, range / 2]) {
+  for (const v of positive ? [0, range / 2] : [-range / 2, 0, range / 2]) {
     ctx.setLineDash(v === 0 ? [] : [4, 4]);
     ctx.beginPath();
     ctx.moveTo(0, Math.round(y(v)) + 0.5);
@@ -417,10 +440,14 @@ function drawChart({ canvas, series, unit, minRange, fixed }) {
     for (const [key, c] of series) {
       ctx.strokeStyle = color(c);
       ctx.beginPath();
-      samples.forEach((s, j) => {
-        const px = x(s.t_us), py = y(s[key]);
-        j ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
-      });
+      let penDown = false;
+      for (const s of samples) {
+        const v = value(s, key);
+        if (v == null) { penDown = false; continue; }  // gap in the line
+        const px = x(s.t_us), py = y(v);
+        penDown ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+        penDown = true;
+      }
       ctx.stroke();
     }
   }
@@ -430,7 +457,7 @@ function drawChart({ canvas, series, unit, minRange, fixed }) {
   ctx.textBaseline = 'top';
   ctx.fillText(`+${range} ${unit}`, 6, 4);
   ctx.textBaseline = 'bottom';
-  ctx.fillText(`−${range} ${unit}`, 6, h - 4);
+  ctx.fillText(positive ? `0 ${unit}` : `−${range} ${unit}`, 6, h - 4);
   ctx.textAlign = 'right';
   ctx.fillText('now', w - 6, h - 4);
   ctx.textAlign = 'left';

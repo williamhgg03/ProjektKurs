@@ -168,8 +168,13 @@ impl StatusLog {
 
         if self.last_summary.elapsed() >= STATUS_LOG_INTERVAL {
             self.last_summary = Instant::now();
+            let tof = if s.tof_up {
+                format!("tof {:.0} Hz, {}% valid", s.tof_hz, s.tof_valid_pct)
+            } else {
+                "tof down".to_string()
+            };
             log::info!(
-                "control: {:?} pitch {:+.1} deg | dt {}..{} us, compute max {} us | imu errors {}, telemetry dropped {}",
+                "control: {:?} pitch {:+.1} deg | dt {}..{} us, compute max {} us | imu errors {}, telemetry dropped {} | {tof}",
                 s.mode,
                 s.pitch_deg,
                 s.dt_min_us,

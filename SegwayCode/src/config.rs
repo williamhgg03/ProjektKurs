@@ -45,7 +45,7 @@ pub const IMU_UP: Axis = Axis::PosZ;
 /// about +90 deg when the robot is upright; this brings upright back to 0. If it reads -90 deg
 /// upright instead, use +90. Small leftovers (the robot isn't balanced on center) belong in the
 /// target angle on the web page, not here.
-pub const PITCH_OFFSET_DEG: f32 = -101.0;
+pub const PITCH_OFFSET_DEG: f32 = 90.0;
 
 /// Complementary filter time constant. Below this the accelerometer wins, above it the gyro.
 pub const COMP_FILTER_TAU_S: f32 = 0.5;
@@ -93,12 +93,59 @@ pub const MOTOR_RIGHT_INVERT: bool = false;
 pub const MOTOR_DEADBAND: f32 = 0.0;
 
 // ---------------------------------------------------------------------------------------------
+// Wall distance (VL53L4CX ToF looking along x). See control/wall.rs for the geometry.
+// ---------------------------------------------------------------------------------------------
+
+/// Sensor above the floor with the robot upright.
+pub const TOF_HEIGHT_M: f32 = 0.17;
+/// !!! PLACEHOLDER, measure it: the wheel radius = axle height, the point the robot pitches
+/// around.
+pub const WHEEL_RADIUS_M: f32 = 0.02;
+/// Sensor forward of the axle with the robot upright (negative = behind it).
+pub const TOF_X_OFFSET_M: f32 = 0.0;
+/// true: the sensor looks forward (+x, the direction a forward lean drives). false: backward.
+pub const TOF_FACING_FORWARD: bool = true;
+/// Half of the VL53L4CX's 18 deg field of view.
+pub const TOF_HALF_FOV_DEG: f32 = 9.0;
+
+/// Time per measurement. ST allows about 8..200 ms; longer is less noisy. 20 ms gives about
+/// 40 Hz (plus the readout time between measurements).
+pub const TOF_TIMING_BUDGET_US: u32 = 20_000;
+pub const TOF_I2C_BAUDRATE_HZ: u32 = 400_000;
+
+/// Rejection limits. A target closer than (1 - margin) x the range where the floor enters
+/// the cone is a wall.
+pub const TOF_FLOOR_MARGIN: f32 = 0.1;
+pub const TOF_MAX_SIGMA_MM: f32 = 15.0;
+pub const TOF_MIN_SIGNAL_MCPS: f32 = 0.5;
+/// Leaning further than this: no measurement.
+pub const TOF_MAX_PITCH_DEG: f32 = 20.0;
+/// Pitch changing more than this during one measurement: the beam swept, no measurement.
+pub const TOF_MAX_PITCH_SPREAD_DEG: f32 = 2.0;
+/// A jump bigger than speed * dt + margin waits for the next measurement to confirm it.
+pub const TOF_MAX_SPEED_MPS: f32 = 1.5;
+pub const TOF_JUMP_MARGIN_M: f32 = 0.05;
+/// No new measurement for this long while the sensor should be running -> stale.
+pub const TOF_STALE_MS: u32 = 200;
+
+/// IMU samples of pitch kept for matching ToF measurement windows: 64 at 200 Hz = 320 ms.
+pub const PITCH_HISTORY: usize = 64;
+const _: () = assert!(
+    (TOF_TIMING_BUDGET_US as f32) * LOOP_HZ / 1e6 < PITCH_HISTORY as f32,
+    "PITCH_HISTORY must cover a whole ToF measurement"
+);
+
+// ---------------------------------------------------------------------------------------------
 // Threads
 // ---------------------------------------------------------------------------------------------
 
 /// Above everything else that could end up on core 1 (FreeRTOS max is 24).
 pub const CONTROL_PRIORITY: u8 = 20;
 pub const CONTROL_STACK: usize = 8192;
+/// ToF readout thread, also on core 1 but below the control loop, which preempts it on every
+/// IMU sample. ST's histogram processing needs a large stack (high-water mark is logged).
+pub const TOF_PRIORITY: u8 = 10;
+pub const TOF_STACK: usize = 16384;
 pub const NET_TX_PRIORITY: u8 = 5;
 pub const NET_TX_STACK: usize = 8192;
 

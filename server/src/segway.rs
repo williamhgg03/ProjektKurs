@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -264,16 +264,84 @@ pub struct Sample {
     pub rate_hz: f32,
     pub dropped: u16,
     pub link_ok: bool,
+
+    // Latest ToF wall measurement (firmware control/wall.rs). All missing from older firmware.
+    /// Middle of the measurement window, microseconds since the chip booted. Repeats until
+    /// the next measurement (~40 Hz vs 50 Hz samples).
+    #[serde(default)]
+    pub tof_t_us: Option<i64>,
+    /// Raw range of the target used.
+    #[serde(default)]
+    pub tof_range_mm: Option<i16>,
+    /// ST range status, 0 = valid, 255 = none.
+    #[serde(default)]
+    pub tof_status: Option<u8>,
+    #[serde(default)]
+    pub tof_sigma_mm: Option<f32>,
+    #[serde(default)]
+    pub tof_signal_mcps: Option<f32>,
+    /// Mean pitch during the measurement, used for the correction.
+    #[serde(default)]
+    pub tof_pitch_deg: Option<f32>,
+    /// Horizontal distance from the wheel axle to the wall, null when rejected.
+    #[serde(default)]
+    pub tof_x_m: Option<f32>,
+    #[serde(default)]
+    pub tof_result: Option<TofResult>,
 }
 
-pub const CSV_HEADER: &str = "t_us,mode,pitch_deg,pitch_rate_dps,yaw_rate_dps,target_deg,u_left,u_right,ax,ay,az,gx,gy,gz,loop_us,rate_hz,dropped,link_ok";
+/// Outcome of a ToF measurement, same as `WallResult` in the firmware's control/wall.rs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TofResult {
+    Valid,
+    SensorDown,
+    Stale,
+    NoTarget,
+    Status,
+    Sigma,
+    Signal,
+    Floor,
+    Pitch,
+    PitchSpread,
+    Jump,
+    /// A reason added to the firmware after this server was built.
+    #[serde(other)]
+    Unknown,
+}
+
+impl TofResult {
+    fn as_str(self) -> &'static str {
+        match self {
+            TofResult::Valid => "valid",
+            TofResult::SensorDown => "sensor_down",
+            TofResult::Stale => "stale",
+            TofResult::NoTarget => "no_target",
+            TofResult::Status => "status",
+            TofResult::Sigma => "sigma",
+            TofResult::Signal => "signal",
+            TofResult::Floor => "floor",
+            TofResult::Pitch => "pitch",
+            TofResult::PitchSpread => "pitch_spread",
+            TofResult::Jump => "jump",
+            TofResult::Unknown => "unknown",
+        }
+    }
+}
+
+pub const CSV_HEADER: &str = "t_us,mode,pitch_deg,pitch_rate_dps,yaw_rate_dps,target_deg,u_left,u_right,ax,ay,az,gx,gy,gz,loop_us,rate_hz,dropped,link_ok,tof_t_us,tof_range_mm,tof_status,tof_sigma_mm,tof_signal_mcps,tof_pitch_deg,tof_x_m,tof_result";
+
+/// Empty CSV cell for a missing value.
+fn cell<T: fmt::Display>(v: Option<T>) -> String {
+    v.map(|v| v.to_string()).unwrap_or_default()
+}
 
 impl Sample {
     fn csv_line(&self) -> String {
         let [ax, ay, az] = self.accel;
         let [gx, gy, gz] = self.gyro;
         format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             self.t_us,
             self.mode.as_str(),
             self.pitch_deg,
@@ -292,6 +360,14 @@ impl Sample {
             self.rate_hz,
             self.dropped,
             self.link_ok as u8,
+            cell(self.tof_t_us),
+            cell(self.tof_range_mm),
+            cell(self.tof_status),
+            cell(self.tof_sigma_mm),
+            cell(self.tof_signal_mcps),
+            cell(self.tof_pitch_deg),
+            cell(self.tof_x_m),
+            cell(self.tof_result.map(TofResult::as_str)),
         )
     }
 }
@@ -311,7 +387,22 @@ pub struct TelemetryLog {
 
 impl TelemetryLog {
     /// Log that also appends to `path`, writing the header only if the file is new or empty.
+    /// A file with different columns (from an older version) is moved aside first, so the
+    /// columns never mix.
     pub fn with_csv(path: &Path) -> io::Result<Self> {
+        if let Ok(existing) = File::open(path) {
+            let mut header = String::new();
+            io::BufReader::new(existing).read_line(&mut header)?;
+            let header = header.trim_end();
+            if !header.is_empty() && header != CSV_HEADER {
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let old = path.with_extension(format!("{secs}.csv"));
+                std::fs::rename(path, &old)?;
+                tracing::info!("{} has other columns, moved it to {}", path.display(), old.display());
+            }
+        }
         let mut file = OpenOptions::new().create(true).append(true).open(path)?;
         if file.metadata()?.len() == 0 {
             writeln!(file, "{CSV_HEADER}")?;
@@ -390,6 +481,14 @@ mod tests {
             rate_hz: 200.0,
             dropped: 0,
             link_ok: true,
+            tof_t_us: Some(t_us),
+            tof_range_mm: Some(512),
+            tof_status: Some(0),
+            tof_sigma_mm: Some(2.5),
+            tof_signal_mcps: Some(4.0),
+            tof_pitch_deg: Some(0.5),
+            tof_x_m: Some(0.53),
+            tof_result: Some(TofResult::Valid),
         }
     }
 
@@ -435,6 +534,51 @@ mod tests {
 
         let future: Sample = serde_json::from_str(&body.replace("balancing", "dancing")).unwrap();
         assert_eq!(future.mode, Mode::Unknown);
+        // Firmware without the ToF
+        assert_eq!(s.tof_x_m, None);
+        assert_eq!(s.tof_result, None);
+    }
+
+    #[test]
+    fn parses_firmware_tof_fields() {
+        let body = r#"{"t_us":1,"mode":"balancing","pitch_deg":0.4,"pitch_rate_dps":0.0,
+            "yaw_rate_dps":0.0,"target_deg":0.0,"u_left":0.0,"u_right":0.0,
+            "accel":[0.0,0.0,1.0],"gyro":[0.0,0.0,0.0],"loop_us":180,"rate_hz":200.0,"dropped":0,
+            "link_ok":true,"tof_t_us":990000,"tof_range_mm":1050,"tof_status":0,"tof_sigma_mm":3.5,
+            "tof_signal_mcps":2.25,"tof_pitch_deg":0.3,"tof_x_m":null,"tof_result":"floor"}"#;
+        let s: Sample = serde_json::from_str(body).unwrap();
+        assert_eq!(s.tof_range_mm, Some(1050));
+        assert_eq!(s.tof_x_m, None);
+        assert_eq!(s.tof_result, Some(TofResult::Floor));
+        assert!(s.csv_line().trim_end().ends_with(",0.3,,floor"));
+
+        let valid: Sample =
+            serde_json::from_str(&body.replace("null", "0.83").replace("floor", "valid")).unwrap();
+        assert_eq!(valid.tof_x_m, Some(0.83));
+        let future: Sample = serde_json::from_str(&body.replace("floor", "mirror")).unwrap();
+        assert_eq!(future.tof_result, Some(TofResult::Unknown));
+    }
+
+    #[test]
+    fn csv_with_old_columns_is_moved_aside() {
+        let dir = std::env::temp_dir().join(format!("segway-csv-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.csv");
+        std::fs::write(&path, "t_us,mode\n1,balancing\n").unwrap();
+
+        let mut log = TelemetryLog::with_csv(&path).unwrap();
+        log.push_batch(&[sample(7)]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(CSV_HEADER));
+        assert_eq!(text.lines().count(), 2);
+        let moved: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).collect();
+        assert_eq!(moved.len(), 2);
+
+        // Same columns: appended, not moved
+        drop(log);
+        TelemetryLog::with_csv(&path).unwrap().push_batch(&[sample(8)]).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

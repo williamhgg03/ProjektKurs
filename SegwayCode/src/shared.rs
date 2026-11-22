@@ -13,6 +13,7 @@ use std::sync::{Mutex, PoisonError, TryLockError};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::control::wall::WallResult;
 use crate::rtos;
 
 pub static SHARED: Shared = Shared {
@@ -127,6 +128,23 @@ pub struct Telemetry {
     pub dropped: u16,
     /// Whether the commands were fresh (see LINK_TIMEOUT_MS).
     pub link_ok: bool,
+
+    // Latest ToF wall measurement (control/wall.rs). Repeats until the next one arrives
+    // (~40 Hz vs 50 Hz telemetry): a new one has a new `tof_t_us`.
+    /// Middle of the measurement window, microseconds since boot. 0 = none yet.
+    pub tof_t_us: i64,
+    /// Raw range of the target used (or the nearest one if none qualified).
+    pub tof_range_mm: Option<i16>,
+    /// ST range status of that target, 0 = valid, 255 = none.
+    pub tof_status: u8,
+    pub tof_sigma_mm: f32,
+    pub tof_signal_mcps: f32,
+    /// Mean pitch during the measurement, used for the correction.
+    pub tof_pitch_deg: f32,
+    /// Horizontal distance from the wheel axle to the wall. None (null) when rejected.
+    pub tof_x_m: Option<f32>,
+    /// "valid" or why the measurement was rejected.
+    pub tof_result: WallResult,
 }
 
 /// Control loop health, logged by core 0 so the control thread never waits on the console.
@@ -143,6 +161,11 @@ pub struct Status {
     pub imu_errors: u32,
     pub telemetry_dropped: u32,
     pub link_ok: bool,
+    /// ToF sensor running, measurements per second and the share accepted as wall distance,
+    /// during the last period.
+    pub tof_up: bool,
+    pub tof_hz: f32,
+    pub tof_valid_pct: u8,
 }
 
 impl Status {
@@ -155,6 +178,9 @@ impl Status {
         imu_errors: 0,
         telemetry_dropped: 0,
         link_ok: false,
+        tof_up: false,
+        tof_hz: 0.0,
+        tof_valid_pct: 0,
     };
 }
 

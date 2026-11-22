@@ -29,5 +29,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 esp-idf-svc = { version = "0.53", features = ["critical-section"] }
 
+# ST's VL53L4CX ToF bare driver (C), see components/vl53l4cx/CMakeLists.txt.
+# Bindings end up in esp_idf_svc::sys::vl53l4cx
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components/vl53l4cx"]
+bindings_header = "components/vl53l4cx/bindings.h"
+bindings_module = "vl53l4cx"
+
 [build-dependencies]
 embuild = "0.33.5"

@@ -3,3 +3,8 @@
 /target
 /Cargo.lock
 /wifi.env
+
+# ST VL53L4CX package: only BareDriver/ is used and committed
+/components/STSW-IMG029.zip
+/components/STSW-IMG029/*/CubeIDE_Example
+/components/STSW-IMG029/*/Docs

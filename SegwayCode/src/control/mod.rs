@@ -4,6 +4,9 @@
 // Each tick:  wait for INT -> read IMU -> Estimator -> latest Command -> safety FSM
 //             -> Controller -> mix steering -> TB6612 -> telemetry (every Nth tick)
 //
+// The tick also turns the latest ToF measurement (tof thread, same core, lower priority) into a
+// wall distance using the pitch history (wall.rs), and sends it along with the telemetry.
+//
 // Real-time rules for everything called from `ControlLoop::tick`:
 // - never block on the other core: only try_lock / atomics / try_send (see shared.rs)
 // - no logging: a console line takes milliseconds; core 0 logs the Status summary instead
@@ -13,6 +16,8 @@ mod controller;
 mod estimator;
 mod imu;
 mod motors;
+pub mod tof;
+pub mod wall;
 
 use std::num::NonZeroU32;
 use std::sync::mpsc::{SyncSender, TrySendError};
@@ -38,6 +43,8 @@ use controller::{Controller, Pid};
 use estimator::{ComplementaryFilter, Estimator, GyroCalibration};
 use imu::{ImuSample, Mpu6050};
 use motors::{Channel, Tb6612};
+use tof::TOF_RAW;
+use wall::{Geometry, Limits, PitchWindow, WallFilter, WallMeasurement, WallResult};
 
 /// The peripherals the control core owns. Filled in by the PIN BLOCK in main.rs and moved into
 /// the control thread, which creates the drivers itself so their interrupt handlers are
@@ -283,6 +290,17 @@ struct ControlLoop<E: Estimator, C: Controller> {
     /// IMU time of the previous telemetry sample, sent or dropped, for the measured loop rate.
     last_telemetry_t_us: Option<i64>,
     stats: Stats,
+
+    /// Recent pitch, to match ToF measurement windows.
+    pitch_history: PitchHistory,
+    wall_filter: WallFilter,
+    /// Latest processed ToF measurement.
+    wall: WallMeasurement,
+    /// `seq` of the last ToF measurement processed.
+    tof_seq: u32,
+    tof_up: bool,
+    /// IMU time when the last new ToF measurement arrived, for the stale check.
+    tof_last_new_us: i64,
 }
 
 /// Collected between two Status publishes.
@@ -292,6 +310,10 @@ struct Stats {
     loop_max_us: u32,
     imu_errors: u32,
     telemetry_dropped: u32,
+    /// ToF measurements processed / accepted since the period started (at `period_start_us`).
+    tof_samples: u32,
+    tof_valid: u32,
+    period_start_us: i64,
 }
 
 impl<E: Estimator, C: Controller> ControlLoop<E, C> {
@@ -322,7 +344,16 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
                 loop_max_us: 0,
                 imu_errors: 0,
                 telemetry_dropped: 0,
+                tof_samples: 0,
+                tof_valid: 0,
+                period_start_us: rtos::now_us(),
             },
+            pitch_history: PitchHistory::new(),
+            wall_filter: wall_filter(),
+            wall: WallMeasurement::none(WallResult::SensorDown),
+            tof_seq: 0,
+            tof_up: false,
+            tof_last_new_us: 0,
         };
         this.publish_status();
         this
@@ -361,6 +392,8 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
 
         self.state = self.estimator.update(&imu, self.applied, dt);
         let state = self.state;
+        self.pitch_history.push(imu.t_us, state.pitch);
+        self.update_wall(imu.t_us);
 
         // Latest command from core 0. If it is being written right now, keep last tick's
         if let Some(cmd) = SHARED.commands.try_read() {
@@ -475,6 +508,14 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             rate_hz,
             dropped: self.dropped,
             link_ok: self.link_ok,
+            tof_t_us: self.wall.t_us,
+            tof_range_mm: self.wall.range_mm,
+            tof_status: self.wall.status,
+            tof_sigma_mm: self.wall.sigma_mm,
+            tof_signal_mcps: self.wall.signal_mcps,
+            tof_pitch_deg: self.wall.pitch.to_degrees(),
+            tof_x_m: self.wall.x_m,
+            tof_result: self.wall.result,
         };
         match self.telemetry.try_send(sample) {
             Ok(()) => self.dropped = 0,
@@ -487,7 +528,44 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
         }
     }
 
+    /// Pick up a new ToF measurement, if there is one, and turn it into a wall distance.
+    fn update_wall(&mut self, now_us: i64) {
+        // If the tof thread is writing right now, look again next tick
+        if let Some(raw) = TOF_RAW.try_read() {
+            if !raw.up {
+                self.tof_up = false;
+                self.wall = WallMeasurement::none(WallResult::SensorDown);
+            } else {
+                if !self.tof_up {
+                    self.tof_up = true;
+                    self.tof_last_new_us = now_us;
+                }
+                if raw.seq != self.tof_seq {
+                    self.tof_seq = raw.seq;
+                    self.tof_last_new_us = now_us;
+                    let budget = raw.budget_us as i64;
+                    let start = raw.t_end_us - budget;
+                    let pitch = self.pitch_history.window(start, raw.t_end_us);
+                    let targets = &raw.targets[..raw.count as usize];
+                    self.wall = self.wall_filter.evaluate(start + budget / 2, targets, pitch);
+                    self.stats.tof_samples += 1;
+                    if self.wall.result == WallResult::Valid {
+                        self.stats.tof_valid += 1;
+                    }
+                }
+            }
+        }
+
+        let stale = now_us - self.tof_last_new_us > TOF_STALE_MS as i64 * 1000;
+        if self.tof_up && stale && self.wall.result != WallResult::Stale {
+            self.wall.x_m = None;
+            self.wall.result = WallResult::Stale;
+        }
+    }
+
     fn publish_status(&mut self) {
+        let now_us = self.last_t_us.unwrap_or_else(rtos::now_us);
+        let period_us = now_us - self.stats.period_start_us;
         let published = SHARED.status.try_publish(Status {
             mode: self.mode,
             pitch_deg: self.state.pitch.to_degrees(),
@@ -501,13 +579,91 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             imu_errors: self.stats.imu_errors,
             telemetry_dropped: self.stats.telemetry_dropped,
             link_ok: self.link_ok,
+            tof_up: self.tof_up,
+            tof_hz: if period_us > 0 {
+                self.stats.tof_samples as f32 * 1e6 / period_us as f32
+            } else {
+                0.0
+            },
+            tof_valid_pct: (self.stats.tof_valid * 100)
+                .checked_div(self.stats.tof_samples)
+                .unwrap_or(0) as u8,
         });
         if published {
             // Start a new measuring period, the totals keep counting
             self.stats.dt_min_us = u32::MAX;
             self.stats.dt_max_us = 0;
             self.stats.loop_max_us = 0;
+            self.stats.tof_samples = 0;
+            self.stats.tof_valid = 0;
+            self.stats.period_start_us = now_us;
         }
+    }
+}
+
+fn wall_filter() -> WallFilter {
+    WallFilter::new(
+        Geometry {
+            axle_height_m: WHEEL_RADIUS_M,
+            arm_m: TOF_HEIGHT_M - WHEEL_RADIUS_M,
+            x_offset_m: TOF_X_OFFSET_M,
+            facing: if TOF_FACING_FORWARD { 1.0 } else { -1.0 },
+            half_fov: TOF_HALF_FOV_DEG.to_radians(),
+        },
+        Limits {
+            floor_margin: TOF_FLOOR_MARGIN,
+            max_sigma_mm: TOF_MAX_SIGMA_MM,
+            min_signal_mcps: TOF_MIN_SIGNAL_MCPS,
+            max_pitch: TOF_MAX_PITCH_DEG.to_radians(),
+            max_pitch_spread: TOF_MAX_PITCH_SPREAD_DEG.to_radians(),
+            max_speed_mps: TOF_MAX_SPEED_MPS,
+            jump_margin_m: TOF_JUMP_MARGIN_M,
+        },
+    )
+}
+
+/// The last PITCH_HISTORY pitch estimates with their IMU timestamps. Fixed size, no allocation.
+struct PitchHistory {
+    samples: [(i64, f32); PITCH_HISTORY],
+    next: usize,
+    len: usize,
+}
+
+impl PitchHistory {
+    fn new() -> Self {
+        Self {
+            samples: [(0, 0.0); PITCH_HISTORY],
+            next: 0,
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, t_us: i64, pitch: f32) {
+        self.samples[self.next] = (t_us, pitch);
+        self.next = (self.next + 1) % PITCH_HISTORY;
+        self.len = (self.len + 1).min(PITCH_HISTORY);
+    }
+
+    /// Mean, min and max pitch of the samples taken in `from_us..=to_us`, None if there are none
+    /// (the window is older than the history, or the loop just started).
+    fn window(&self, from_us: i64, to_us: i64) -> Option<PitchWindow> {
+        let mut sum = 0.0;
+        let mut n = 0;
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        for &(t, pitch) in &self.samples[..self.len] {
+            if (from_us..=to_us).contains(&t) {
+                sum += pitch;
+                n += 1;
+                min = min.min(pitch);
+                max = max.max(pitch);
+            }
+        }
+        (n > 0).then(|| PitchWindow {
+            mean: sum / n as f32,
+            min,
+            max,
+        })
     }
 }
 
