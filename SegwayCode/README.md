@@ -10,13 +10,13 @@ Firmware for the self-balancing Segway on an Arduino Nano ESP32 (ESP32-S3). It i
  │ ESP-IDF: WiFi, lwIP, esp_timer, events   │   │ "control" thread, prio 20                │
  │                                          │   │                                          │
  │ main thread: comm::setpoints             │   │ every MPU INT pulse (200 Hz):            │
- │   long-poll GET /device/segway ──────┐   │   │   read IMU -> Estimator -> State         │
+ │   long-poll GET /device/segway ──────┐   │   │   read IMU -> Kalman filter              │
  │                    SHARED.commands ══╪═══╪══▶│   latest Command (try_lock, never waits) │
- │                                      │   │   │   safety FSM -> Controller -> TB6612     │
+ │   LQR design on tuning ═ SHARED.lqr ═╪═══╪══▶│   safety FSM -> LQR -> volts -> TB6612   │
  │ "net-tx" thread: comm::telemetry     │   │   │                                          │
  │   POST /device/telemetry ◀═ channel ═╪═══╪═══│   every 4th tick: try_send(Telemetry)    │
  │   logs control status ◀═ SHARED.status ══╪═══│   once a second: Status                  │
- │   any HTTP success ═▶ SHARED.link ═══════╪══▶│   link stale > 1 s -> lean/turn = 0      │
+ │   any HTTP success ═▶ SHARED.link ═══════╪══▶│   link stale > 1 s -> speed/turn = 0     │
  │                                          │   │   new ToF range -> wall distance (wall.rs)│
  │                                          │   │        ▲ TOF_RAW (try_read)              │
  │                                          │   │ "tof" thread, prio 10: VL53L4CX on I2C1, │
@@ -35,11 +35,11 @@ Firmware for the self-balancing Segway on an Arduino Nano ESP32 (ESP32-S3). It i
 | `Calibrating` | standby | gyro bias measured (2 s, keep the robot still) |
 | `Disabled` | standby | server sends `enabled: true` |
 | `Armed` | standby | robot lifted to within 5° of the target → `Balancing` |
-| `Balancing` | PID | \|pitch\| > 45° → `Fallen`; `enabled: false` → `Disabled` |
+| `Balancing` | LQR | \|pitch\| > 45° → `Fallen`; `enabled: false` → `Disabled` |
 | `Fallen` | standby | lifted upright again → `Balancing` |
 | `Fault` | standby | IMU silent or a motor write failed; latched until `enabled: false` |
 
-When the server link is lost, the robot **keeps balancing** with lean and turn set to zero. Turning `enabled` off always stops the motors, and the robot will fall.
+When the server link is lost, the robot **keeps balancing** in place with speed and turn set to zero. Turning `enabled` off always stops the motors, and the robot will fall.
 
 ## Files
 
@@ -48,20 +48,44 @@ When the server link is lost, the robot **keeps balancing** with lean and turn s
 | `src/main.rs` | Boot, the **PIN BLOCK** (all GPIOs), and core assignment |
 | `src/config.rs` | Every tuning constant: loop rate, IMU mounting, limits, timeouts |
 | `src/shared.rs` | Everything the cores share: `Command`, `Telemetry`, `Status`, `Mailbox`, `Link` |
-| `src/control/` | `mod.rs` loop and FSM, `imu.rs` MPU-6050, `motors.rs` TB6612, `estimator.rs`, `controller.rs`, `wall.rs` ToF geometry and rejection |
+| `src/control/` | `mod.rs` loop and FSM, `imu.rs` MPU-6050, `motors.rs` TB6612, `estimator.rs` complementary filter (safety FSM), `wall.rs` ToF geometry and rejection |
+| `src/control/` (controller) | `model.rs` linearised model, `lqr.rs` discrete LQR design, `kalman.rs` Kalman filter, `controller.rs` LQR + reference + delay compensation, `linalg.rs` fixed-size matrices |
+| `host_tests/` | Host tests for the controller against a nonlinear simulation of the robot (see below) |
 | `src/control/tof/` | VL53L4CX thread (`mod.rs`) and the Rust platform layer (I2C, delays) for ST's driver (`platform.rs`) |
 | `components/vl53l4cx/` | ESP-IDF component that builds ST's VL53L4CX bare driver (STSW-IMG029, unmodified in `components/STSW-IMG029/`) and generates its bindings |
 | `src/comm/` | `wifi.rs`, `setpoints.rs` (long-poll in), `telemetry.rs` (batched POST out) |
 
-The **EKF and nonlinear controller** plug in as new implementations of the `Estimator` and `Controller` traits. You swap them in `control::run`; nothing else changes.
+## Controller
+
+The balance controller is the LQR from the `segway-math` branch (`segway.tex`, `segway_LQR.m`), with its mistakes fixed. The header of `src/control/model.rs` lists them: grams used as kilograms, the wheel width in mm, the wrong wheel spin inertia, the wheel track, 12 V instead of 9 V, a double-counted force in the tex, and a missing term in the simulation.
+
+- **Model:** q = [θ_wL, θ_wR, θ_b] (absolute wheel angles, body pitch), input = motor volts. It is linearised upright and discretised with a zero-order hold at the 200 Hz loop rate. Parameters are in `config::ROBOT`.
+- **LQR:** weights by Bryson's rule from five limits (position, pitch, speed, pitch rate, volts), set on the web page. Core 0 solves the discrete Riccati equation (doubling algorithm, a few ms) at boot and on every tuning change, and hands the gains to core 1 through `SHARED.lqr`.
+- **Kalman filter:** the robot has no encoders, so the wheel angles and speeds are estimated from the model and the applied voltage. Four measurements correct it:
+  - gyro pitch rate
+  - accelerometer pitch, modelled including the robot's own acceleration
+  - yaw rate, which gives the wheel speed difference
+  - ToF wall distance, which gives position; a different wall after turning is re-latched
+- **Delay compensation:** the MPU-6050's low-pass filter makes readings about 5 ms old. The filter estimates the state at that time, and the LQR acts on it predicted forward through the voltages applied since. Without this the loop limit-cycles.
+- **Driving:** the web page's buttons command a speed and a turn rate. These move the LQR's reference, and releasing them holds the position.
+
+`host_tests/controller.rs` checks all of this against the full nonlinear model (RK4, simulated sensor noise and delay, 9 V limit):
+
+```sh
+rustc --edition 2024 --test -O host_tests/controller.rs -o /tmp/controller && /tmp/controller --nocapture
+```
+
+It covers balancing from 5°, position hold with and without the ToF, speed tracking, turning, and ±20–30 % model error. It also runs a grid of sensor delays of 1–9 ms against model and motor-gain errors, which is what the Kalman noise settings in `config::KF_NOISE` were chosen with. A different controller plugs in as another `controller::Controller`, swapped in `control::run`.
 
 ## Before the first run
 
 1. **Pins:** set the real GPIOs in the PIN BLOCK in `src/main.rs`. They are placeholders now.
 2. **IMU mounting:** set `IMU_FORWARD` / `IMU_LEFT` / `IMU_UP` in `src/config.rs`. Tilt the robot forward and check that the logged pitch goes positive.
 3. **Motor direction:** with the wheels in the air, positive duty must drive the robot forward. Use `MOTOR_LEFT_INVERT` / `MOTOR_RIGHT_INVERT` to correct it.
-4. **ToF mounting:** measure `WHEEL_RADIUS_M` (a placeholder now) and check `TOF_HEIGHT_M`, `TOF_X_OFFSET_M` and `TOF_FACING_FORWARD` in `src/config.rs`. With the robot upright and facing a wall, `tof_x_m` must match a tape measure from the axle to the wall.
-5. **WiFi:** `cp wifi.env.example wifi.env` and fill it in, or copy the one from `hello_esp32`.
+4. **ToF mounting:** check `TOF_HEIGHT_M`, `TOF_X_OFFSET_M` and `TOF_FACING_FORWARD` in `src/config.rs`. With the robot upright and facing a wall, `tof_x_m` must match a tape measure from the axle to the wall.
+5. **Model:** check `config::ROBOT` (from the segway-math branch), especially the wheel track (`WHEEL_TRACK_M`, marked VERIFY), and measure `IMU_HEIGHT_M` (IMU above the axle, a placeholder now). `MOTOR_SUPPLY_V` must match the motor supply.
+6. **First balance:** hold the robot with the wheels free, enable it and tilt it by hand. The wheels must drive towards the lean. Check that `kf_pitch_deg` follows `pitch_deg` in the telemetry before letting go.
+7. **WiFi:** `cp wifi.env.example wifi.env` and fill it in, or copy the one from `hello_esp32`.
 
 ## Build and flash
 
@@ -74,18 +98,17 @@ cargo run --release     # flash and open the monitor
 
 ## Server contract
 
-The server side is not implemented yet.
-
 **`GET {SERVER_URL}/device/segway[?since=<version>]`** is a long-poll: when `since` equals the current version, the server holds the request for up to 10 s. It returns:
 
 ```json
-{"version": 3, "enabled": true, "trim_deg": 1.5, "lean_deg": 0.0, "turn": 0.0,
- "gains": {"kp": 6.0, "ki": 0.0, "kd": 0.3}}
+{"version": 3, "enabled": true, "trim_deg": 1.5, "speed_mps": 0.0, "yaw_rate_dps": 0.0,
+ "lqr": {"max_position_m": 0.1, "max_pitch_deg": 8.0, "max_speed_mps": 0.2,
+         "max_pitch_rate_dps": 60.0, "max_volts": 9.0}}
 ```
 
-- Every field is optional and defaults to 0 / false.
-- Gains act on radians: `kp` is duty per rad, `kd` is duty per rad/s.
-- `turn` is a differential duty; positive turns left.
+- Every field is optional and defaults to 0 / false; a missing or invalid `lqr` uses the values above.
+- `speed_mps` (±0.3) and `yaw_rate_dps` (±90, positive turns left) drive the robot; the server zeroes them when the page stops sending (dead-man).
+- `lqr` holds the LQR weights as the largest acceptable deviation of each quantity. The robot designs new gains whenever they change.
 
 **`POST {SERVER_URL}/device/telemetry`** has the body `{"samples": [...]}`, sent every 250 ms. Samples come at 50 Hz, and each one looks like:
 
@@ -94,7 +117,10 @@ The server side is not implemented yet.
  "yaw_rate_dps": 0.0, "target_deg": 1.5, "u_left": 0.12, "u_right": 0.12,
  "accel": [0.0, 0.0, 1.0], "gyro": [0.1, -2.0, 0.0], "loop_us": 180, "rate_hz": 199.8, "dropped": 0,
  "link_ok": true, "tof_t_us": 12340000, "tof_range_mm": 512, "tof_status": 0, "tof_sigma_mm": 2.5,
- "tof_signal_mcps": 4.1, "tof_pitch_deg": 0.4, "tof_x_m": 0.515, "tof_result": "valid"}
+ "tof_signal_mcps": 4.1, "tof_pitch_deg": 0.4, "tof_x_m": 0.515, "tof_result": "valid",
+ "kf_x_m": 0.004, "kf_v_mps": 0.01, "kf_pitch_deg": 0.3, "kf_wall_m": 0.519, "ref_x_m": 0.0, "ref_v_mps": 0.0}
 ```
 
 The `tof_*` fields are the latest ToF measurement and repeat until the next one arrives; a new one has a new `tof_t_us`. `tof_x_m` is the horizontal distance from the wheel axle to the wall, and it is `null` unless `tof_result` is `valid`. Otherwise `tof_result` says why the measurement was rejected: `sensor_down`, `stale`, `no_target`, `status`, `sigma`, `signal`, `floor` (the floor may be in the beam at that range: about 1.1 m when upright, less when leaning forward), `pitch`, `pitch_spread` (the robot rotated during the measurement) or `jump` (needs a second measurement to confirm).
+
+The `kf_*` and `ref_*` fields are the controller's Kalman estimate (axle position since balancing started, speed, pitch relative to the trim, wall position in the same frame) and its reference. They are `null` while the robot isn't balancing.

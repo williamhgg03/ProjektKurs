@@ -67,6 +67,7 @@ impl Estimator for ComplementaryFilter {
             pitch,
             pitch_rate,
             yaw_rate,
+            accel_pitch,
         }
     }
 }

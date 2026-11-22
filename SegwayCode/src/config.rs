@@ -5,6 +5,10 @@
 
 use std::time::Duration;
 
+use crate::control::controller::Limits;
+use crate::control::kalman::Noise;
+use crate::control::model::{Params, box_inertia, disc_inertia};
+
 // ---------------------------------------------------------------------------------------------
 // Control loop timing
 // ---------------------------------------------------------------------------------------------
@@ -28,8 +32,9 @@ pub const MAX_IMU_ERRORS: u32 = 20;
 
 /// MPU-6050 maximum I2C clock.
 pub const I2C_BAUDRATE_HZ: u32 = 400_000;
-/// DLPF_CFG register value. 3 = 44 Hz bandwidth, about 4.9 ms delay (what the IMU tests used).
-/// 2 = 94 Hz / 3 ms is worth trying once it balances, less delay helps the D term.
+/// DLPF_CFG register value. 3 = 44 Hz bandwidth, about 4.9 ms delay. The controller predicts
+/// over this delay (CONTROL_LIMITS.sensor_delay = 1 sample); host_tests show that setting holds
+/// for 1..7 ms. For DLPF_CFG 0/1 (<= 2 ms) use sensor_delay 0 instead.
 pub const MPU_DLPF_CFG: u8 = 3;
 
 /// How the board is mounted: which sensor axis points forward, left and up on the robot.
@@ -45,7 +50,7 @@ pub const IMU_UP: Axis = Axis::PosZ;
 /// about +90 deg when the robot is upright; this brings upright back to 0. If it reads -90 deg
 /// upright instead, use +90. Small leftovers (the robot isn't balanced on center) belong in the
 /// target angle on the web page, not here.
-pub const PITCH_OFFSET_DEG: f32 = 90.0;
+pub const PITCH_OFFSET_DEG: f32 = 100.0;
 
 /// Complementary filter time constant. Below this the accelerometer wins, above it the gyro.
 pub const COMP_FILTER_TAU_S: f32 = 0.5;
@@ -63,21 +68,99 @@ pub const CAL_MAX_STD_DPS: f32 = 1.0;
 pub const ENGAGE_DEG: f32 = 5.0;
 /// Past this the robot has fallen: motors off until it is lifted back into the engage window.
 pub const FALL_DEG: f32 = 45.0;
-/// No successful exchange with the server for this long -> lean/turn commands are zeroed.
-/// The robot keeps balancing, cutting the motors would make it fall over.
+/// No successful exchange with the server for this long -> speed/turn commands are zeroed.
+/// The robot keeps balancing (and holds its position), cutting the motors would make it fall.
 pub const LINK_TIMEOUT_MS: u32 = 1000;
-/// Clamp on commanded lean (motion) and trim from the server.
-pub const MAX_LEAN_DEG: f32 = 10.0;
+/// Clamps on the driving command and the trim from the server.
+pub const MAX_SPEED_MPS: f32 = 0.3;
+pub const MAX_YAW_RATE_DPS: f32 = 90.0;
 pub const MAX_TRIM_DEG: f32 = 10.0;
-/// Clamp on the commanded turn, as a fraction of full duty added/subtracted per wheel.
-pub const MAX_TURN: f32 = 0.3;
 
 // ---------------------------------------------------------------------------------------------
-// Controller (PID). Gains come from the server, see shared::Gains.
+// Robot model (control/model.rs), from the segway-math branch with its unit mistakes fixed.
 // ---------------------------------------------------------------------------------------------
 
-/// Limit on the integral term's contribution to the duty (anti-windup).
-pub const PID_I_LIMIT: f32 = 0.5;
+const TOTAL_MASS_KG: f64 = 0.4651;
+/// One wheel.
+const WHEEL_MASS_KG: f64 = 0.028;
+const BODY_MASS_KG: f64 = TOTAL_MASS_KG - 2.0 * WHEEL_MASS_KG;
+const WHEEL_DIAMETER_M: f64 = 0.045_65;
+const WHEEL_WIDTH_M: f64 = 0.0175;
+/// !!! VERIFY: distance between the wheel centres. The branch measured 101 mm across the
+/// wheels; centre to centre that is 101 mm minus one wheel width.
+const WHEEL_TRACK_M: f64 = 0.094 - WHEEL_WIDTH_M;
+/// Wheel axle to the body's centre of mass.
+const COM_HEIGHT_M: f64 = 0.0594;
+/// Body as a box: depth (x), width (y), height (z).
+const BODY_DEPTH_M: f64 = 0.026;
+const BODY_WIDTH_M: f64 = 0.101 - WHEEL_WIDTH_M;
+const BODY_HEIGHT_M: f64 = 0.155 + 0.015;
+
+pub const ROBOT: Params = Params {
+    body_mass: BODY_MASS_KG,
+    wheel_mass: WHEEL_MASS_KG,
+    com_height: COM_HEIGHT_M,
+    wheel_radius: WHEEL_DIAMETER_M / 2.0,
+    track: WHEEL_TRACK_M,
+    body_iyy: box_inertia(BODY_MASS_KG, BODY_DEPTH_M, BODY_HEIGHT_M),
+    body_izz: box_inertia(BODY_MASS_KG, BODY_DEPTH_M, BODY_WIDTH_M),
+    body_ixx: box_inertia(BODY_MASS_KG, BODY_WIDTH_M, BODY_HEIGHT_M),
+    wheel_spin_inertia: disc_inertia(WHEEL_MASS_KG, WHEEL_DIAMETER_M / 2.0, WHEEL_WIDTH_M).0,
+    wheel_yaw_inertia: disc_inertia(WHEEL_MASS_KG, WHEEL_DIAMETER_M / 2.0, WHEEL_WIDTH_M).1,
+    // Geared DC motors, at the wheel
+    ke: 0.191,
+    kt: 0.191,
+    rm: 4.4,
+    bf: 0.001,
+    g: 9.81,
+};
+
+/// Wheel radius = axle height, also used by the ToF geometry.
+pub const WHEEL_RADIUS_M: f32 = (WHEEL_DIAMETER_M / 2.0) as f32;
+/// TB6612 motor supply: duty = volts / supply.
+pub const MOTOR_SUPPLY_V: f32 = 9.0;
+/// !!! PLACEHOLDER, measure it: MPU-6050 above the wheel axle. The Kalman filter uses it to
+/// tell the robot's acceleration apart from tilt in the accelerometer.
+pub const IMU_HEIGHT_M: f64 = 0.05;
+
+// ---------------------------------------------------------------------------------------------
+// LQR + Kalman filter (control/controller.rs). The LQR weights (lqr::Tuning) come from the
+// server; lqr::Tuning::DEFAULT is used until then and for invalid values.
+// ---------------------------------------------------------------------------------------------
+
+pub const CONTROL_LIMITS: Limits = Limits {
+    max_volts: MOTOR_SUPPLY_V,
+    // Speed and yaw rate references ramp at most this fast (m/s², rad/s²)
+    ref_accel: 0.5,
+    ref_yaw_accel: 6.0,
+    // The position reference stays within this of the estimate (anti-windup)
+    max_ref_lead: 0.15,
+    // The MPU-6050's low-pass filter (MPU_DLPF_CFG 3: ~4.9 ms) makes readings one sample old
+    sensor_delay: 1,
+};
+
+/// Kalman filter noise: process as densities, measurements as standard deviations.
+///
+/// The gyro and accelerometer values are far above the sensors' real noise on purpose: the
+/// filter leans on the model (it knows the voltages) and uses the delayed IMU readings as a
+/// slower correction. Trusting the IMU more makes it limit-cycle when the real delay or the
+/// motor gain is off. host_tests/controller.rs (robust_to_delay_and_model_errors) checks this
+/// setting across 1..9 ms of delay, ±20 % model error and -25..+15 % motor gain; values around
+/// gyro 0.3..0.5 and accel 0.2..0.5 all pass, lower ones don't.
+pub const KF_NOISE: Noise = Noise {
+    // Unmodelled accelerations (friction, deadband, bumps), rad/s per sqrt(s)
+    wheel_rate: 3.0,
+    pitch_rate: 1.0,
+    // The wall barely moves, m per sqrt(s)
+    wall: 0.001,
+    // rad/s (23 deg/s)
+    gyro: 0.4,
+    // rad (17 deg)
+    accel_pitch: 0.3,
+    // 1 deg/s
+    yaw_rate: 0.0175,
+    tof_min: 0.003,
+};
 
 // ---------------------------------------------------------------------------------------------
 // Motors (TB6612FNG). Left motor = channel A, right motor = channel B.
@@ -96,11 +179,9 @@ pub const MOTOR_DEADBAND: f32 = 0.0;
 // Wall distance (VL53L4CX ToF looking along x). See control/wall.rs for the geometry.
 // ---------------------------------------------------------------------------------------------
 
-/// Sensor above the floor with the robot upright.
+/// Sensor above the floor with the robot upright. (The robot pitches around the wheel axle,
+/// WHEEL_RADIUS_M above the floor.)
 pub const TOF_HEIGHT_M: f32 = 0.17;
-/// !!! PLACEHOLDER, measure it: the wheel radius = axle height, the point the robot pitches
-/// around.
-pub const WHEEL_RADIUS_M: f32 = 0.02;
 /// Sensor forward of the axle with the robot upright (negative = behind it).
 pub const TOF_X_OFFSET_M: f32 = 0.0;
 /// true: the sensor looks forward (+x, the direction a forward lean drives). false: backward.
@@ -141,7 +222,8 @@ const _: () = assert!(
 
 /// Above everything else that could end up on core 1 (FreeRTOS max is 24).
 pub const CONTROL_PRIORITY: u8 = 20;
-pub const CONTROL_STACK: usize = 8192;
+/// The control loop holds the Kalman filter's matrices and their temporaries.
+pub const CONTROL_STACK: usize = 16384;
 /// ToF readout thread, also on core 1 but below the control loop, which preempts it on every
 /// IMU sample. ST's histogram processing needs a large stack (high-water mark is logged).
 pub const TOF_PRIORITY: u8 = 10;

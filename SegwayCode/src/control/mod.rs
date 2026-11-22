@@ -1,8 +1,10 @@
 // The control core (core 1). Owns the IMU and the motors and runs the balance loop, clocked by
 // the MPU-6050's data-ready interrupt (LOOP_HZ).
 //
-// Each tick:  wait for INT -> read IMU -> Estimator -> latest Command -> safety FSM
-//             -> Controller -> mix steering -> TB6612 -> telemetry (every Nth tick)
+// Each tick:  wait for INT -> read IMU -> complementary filter (safety FSM, telemetry)
+//             -> latest Command and LQR gains -> safety FSM
+//             -> Controller (Kalman filter + LQR, controller.rs) -> volts -> duty -> TB6612
+//             -> telemetry (every Nth tick)
 //
 // The tick also turns the latest ToF measurement (tof thread, same core, lower priority) into a
 // wall distance using the pitch history (wall.rs), and sends it along with the telemetry.
@@ -12,9 +14,13 @@
 // - no logging: a console line takes milliseconds; core 0 logs the Status summary instead
 // - no heap allocation
 
-mod controller;
+pub mod controller;
 mod estimator;
 mod imu;
+pub mod kalman;
+pub mod linalg;
+pub mod lqr;
+pub mod model;
 mod motors;
 pub mod tof;
 pub mod wall;
@@ -39,10 +45,12 @@ use crate::config::*;
 use crate::rtos;
 use crate::shared::{Command, Mode, SHARED, Status, Telemetry};
 
-use controller::{Controller, Pid};
+use controller::{ControlInput, Controller, Lqr, Measurements};
 use estimator::{ComplementaryFilter, Estimator, GyroCalibration};
 use imu::{ImuSample, Mpu6050};
 use motors::{Channel, Tb6612};
+use lqr::Gains;
+use model::Model;
 use tof::TOF_RAW;
 use wall::{Geometry, Limits, PitchWindow, WallFilter, WallMeasurement, WallResult};
 
@@ -79,6 +87,8 @@ pub struct State {
     pub pitch_rate: f32,
     /// rad/s, positive = turning left.
     pub yaw_rate: f32,
+    /// Pitch from the accelerometer's gravity direction alone, rad (for the Kalman filter).
+    pub accel_pitch: f32,
 }
 
 /// Duty sent to the motors, -1..1, positive = forward.
@@ -89,7 +99,7 @@ pub struct MotorOutput {
 }
 
 /// Start the control thread on core 1. Returns once it is spawned; it runs forever.
-pub fn spawn(hw: ControlHw, telemetry: SyncSender<Telemetry>) -> anyhow::Result<()> {
+pub fn spawn(hw: ControlHw, telemetry: SyncSender<Telemetry>, model: Model) -> anyhow::Result<()> {
     rtos::spawn_pinned(
         c"control",
         Core::Core1,
@@ -99,7 +109,7 @@ pub fn spawn(hw: ControlHw, telemetry: SyncSender<Telemetry>) -> anyhow::Result<
             log::info!("Control thread running on {:?}", cpu::core());
             // Only returns on a setup error. The motor driver has been dropped by then, which
             // releases STBY and the TB6612's internal pull-down puts it in standby
-            if let Err(e) = run(hw, telemetry) {
+            if let Err(e) = run(hw, telemetry, model) {
                 log::error!("Control thread stopped, motors off: {e:?}");
                 SHARED.status.publish(Status {
                     mode: Mode::Fault,
@@ -111,7 +121,7 @@ pub fn spawn(hw: ControlHw, telemetry: SyncSender<Telemetry>) -> anyhow::Result<
     Ok(())
 }
 
-fn run(hw: ControlHw, telemetry: SyncSender<Telemetry>) -> anyhow::Result<()> {
+fn run(hw: ControlHw, telemetry: SyncSender<Telemetry>, model: Model) -> anyhow::Result<()> {
     // Motors first, so they are in standby while everything else starts up
     let timer = motors::pwm_timer(hw.pwm_timer)?;
     let left = Channel::new(
@@ -160,11 +170,12 @@ fn run(hw: ControlHw, telemetry: SyncSender<Telemetry>) -> anyhow::Result<()> {
         bias[2]
     );
 
-    // Swap in the EKF / nonlinear controller here
+    // Swap in another controller here (see controller::Controller)
+    let tof_facing = if TOF_FACING_FORWARD { 1.0 } else { -1.0 };
     let mut control = ControlLoop::new(
         motors,
         ComplementaryFilter::new(bias),
-        Pid::default(),
+        Lqr::new(&model, KF_NOISE, IMU_HEIGHT_M, tof_facing, CONTROL_LIMITS),
         telemetry,
     );
     loop {
@@ -276,8 +287,9 @@ struct ControlLoop<E: Estimator, C: Controller> {
     telemetry: SyncSender<Telemetry>,
 
     mode: Mode,
-    /// Latest command from core 0, kept when the mailbox is busy.
+    /// Latest command and LQR gains from core 0, kept when the mailbox is busy.
     cmd: Command,
+    gains: Gains,
     state: State,
     link_ok: bool,
     /// What the motors were last set to, fed to the estimator next tick.
@@ -330,6 +342,7 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             telemetry,
             mode: Mode::Disabled,
             cmd: Command::OFF,
+            gains: Gains::NONE,
             state: State::default(),
             link_ok: false,
             applied: MotorOutput::default(),
@@ -393,43 +406,64 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
         self.state = self.estimator.update(&imu, self.applied, dt);
         let state = self.state;
         self.pitch_history.push(imu.t_us, state.pitch);
-        self.update_wall(imu.t_us);
+        let wall = self.update_wall(imu.t_us);
 
-        // Latest command from core 0. If it is being written right now, keep last tick's
+        // Latest command and gains from core 0. If one is being written right now, keep the
+        // previous
         if let Some(cmd) = SHARED.commands.try_read() {
-            if cmd != self.cmd {
-                self.controller.configure(&cmd);
-                self.cmd = cmd;
+            self.cmd = cmd;
+        }
+        if let Some(gains) = SHARED.lqr.try_read() {
+            if gains != self.gains {
+                self.controller.set_gains(&gains);
+                self.gains = gains;
             }
         }
 
-        // Lost link: stop moving but keep balancing (cutting the motors drops the robot)
+        // Lost link: stop driving but keep balancing in place (cutting the motors drops it)
         self.link_ok = SHARED.link.is_alive(LINK_TIMEOUT_MS);
-        let trim = self.cmd.trim_deg.clamp(-MAX_TRIM_DEG, MAX_TRIM_DEG);
-        let (lean, turn) = if self.link_ok {
+        let trim = self.cmd.trim_deg.clamp(-MAX_TRIM_DEG, MAX_TRIM_DEG).to_radians();
+        let (speed, yaw_rate) = if self.link_ok {
             (
-                self.cmd.lean_deg.clamp(-MAX_LEAN_DEG, MAX_LEAN_DEG),
-                self.cmd.turn.clamp(-MAX_TURN, MAX_TURN),
+                self.cmd.speed_mps.clamp(-MAX_SPEED_MPS, MAX_SPEED_MPS),
+                self.cmd.yaw_rate_dps.clamp(-MAX_YAW_RATE_DPS, MAX_YAW_RATE_DPS).to_radians(),
             )
         } else {
             (0.0, 0.0)
         };
-        let target = (trim + lean).to_radians();
+        let target = trim;
+        let meas = Measurements {
+            pitch: state.pitch,
+            pitch_rate: state.pitch_rate,
+            yaw_rate: state.yaw_rate,
+            accel_pitch: state.accel_pitch,
+            wall,
+        };
 
         let next = self.next_mode(&state, target);
         if next != self.mode {
             if next == Mode::Balancing {
-                self.controller.reset();
+                self.controller.reset(&meas, trim);
             }
             self.set_mode(next);
         }
 
         if self.mode == Mode::Balancing {
-            let u = self.controller.update(&state, target, dt);
-            // Positive turn = left: right wheel faster
+            let input = ControlInput {
+                meas,
+                applied: [
+                    self.applied.left * MOTOR_SUPPLY_V,
+                    self.applied.right * MOTOR_SUPPLY_V,
+                ],
+                steps: ((dt / NOMINAL_DT).round() as u32).clamp(1, 4),
+                speed,
+                yaw_rate,
+                trim,
+            };
+            let volts = self.controller.update(&input);
             let out = MotorOutput {
-                left: shape_duty(u - turn),
-                right: shape_duty(u + turn),
+                left: shape_duty(volts[0] / MOTOR_SUPPLY_V),
+                right: shape_duty(volts[1] / MOTOR_SUPPLY_V),
             };
             match self.motors.drive(out.left, out.right) {
                 Ok(()) => self.applied = out,
@@ -460,12 +494,13 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             // Also the only way out of Fault
             return Mode::Disabled;
         }
+        // Engage only with gains to balance with (core 0 designs them at boot)
         let upright = (state.pitch - target).abs() < ENGAGE_DEG.to_radians();
         match self.mode {
             Mode::Fault => Mode::Fault,
             Mode::Balancing if state.pitch.abs() > FALL_DEG.to_radians() => Mode::Fallen,
             Mode::Balancing => Mode::Balancing,
-            _ if upright => Mode::Balancing,
+            _ if upright && self.controller.ready() => Mode::Balancing,
             Mode::Fallen => Mode::Fallen,
             Mode::Calibrating | Mode::Disabled | Mode::Armed => Mode::Armed,
         }
@@ -493,6 +528,7 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             _ => LOOP_HZ,
         };
         self.last_telemetry_t_us = Some(imu.t_us);
+        let est = (self.mode == Mode::Balancing).then(|| self.controller.estimate());
         let sample = Telemetry {
             t_us: imu.t_us,
             mode: self.mode,
@@ -516,6 +552,12 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             tof_pitch_deg: self.wall.pitch.to_degrees(),
             tof_x_m: self.wall.x_m,
             tof_result: self.wall.result,
+            kf_x_m: est.map(|e| e.x),
+            kf_v_mps: est.map(|e| e.v),
+            kf_pitch_deg: est.map(|e| e.pitch.to_degrees()),
+            kf_wall_m: est.and_then(|e| e.wall),
+            ref_x_m: est.map(|e| e.ref_x),
+            ref_v_mps: est.map(|e| e.ref_v),
         };
         match self.telemetry.try_send(sample) {
             Ok(()) => self.dropped = 0,
@@ -529,7 +571,9 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
     }
 
     /// Pick up a new ToF measurement, if there is one, and turn it into a wall distance.
-    fn update_wall(&mut self, now_us: i64) {
+    /// Returns it (distance from the axle and sigma, m) when it is new and valid.
+    fn update_wall(&mut self, now_us: i64) -> Option<(f32, f32)> {
+        let mut new = None;
         // If the tof thread is writing right now, look again next tick
         if let Some(raw) = TOF_RAW.try_read() {
             if !raw.up {
@@ -549,8 +593,9 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
                     let targets = &raw.targets[..raw.count as usize];
                     self.wall = self.wall_filter.evaluate(start + budget / 2, targets, pitch);
                     self.stats.tof_samples += 1;
-                    if self.wall.result == WallResult::Valid {
+                    if let (WallResult::Valid, Some(x)) = (self.wall.result, self.wall.x_m) {
                         self.stats.tof_valid += 1;
+                        new = Some((x, self.wall.sigma_mm / 1000.0));
                     }
                 }
             }
@@ -561,6 +606,7 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             self.wall.x_m = None;
             self.wall.result = WallResult::Stale;
         }
+        new
     }
 
     fn publish_status(&mut self) {

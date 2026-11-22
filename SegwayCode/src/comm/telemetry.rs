@@ -161,7 +161,7 @@ impl StatusLog {
             if s.link_ok {
                 log::info!("Server link up, motion commands active");
             } else {
-                log::warn!("Server link lost, lean/turn zeroed (still balancing)");
+                log::warn!("Server link lost, speed/turn zeroed (still balancing in place)");
             }
             self.last_link_ok = s.link_ok;
         }

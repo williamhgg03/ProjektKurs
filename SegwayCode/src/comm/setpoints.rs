@@ -1,9 +1,14 @@
 // Setpoints in: long-polls the server for the current Command and hands it to the control core.
 // Adapted from the DC_testing branch's motor polling, with one difference: a network error never
-// touches the motors. The control core zeroes lean/turn by itself when the link goes quiet
+// touches the motors. The control core zeroes speed/turn by itself when the link goes quiet
 // (LINK_TIMEOUT_MS) and keeps balancing.
+//
+// It also designs the LQR gains whenever the command's tuning changes: the Riccati solver is a
+// few ms of (software) f64 math, fine here, too slow for the control tick. The control core
+// picks the gains up from SHARED.lqr.
 
 use std::thread;
+use std::time::Instant;
 
 use esp_idf_svc::hal::cpu;
 use esp_idf_svc::http::Method;
@@ -12,10 +17,24 @@ use esp_idf_svc::http::client::EspHttpConnection;
 use super::wifi::{self, Wifi};
 use super::{SERVER_URL, new_http};
 use crate::config::{LONG_POLL_TIMEOUT, RETRY_DELAY};
+use crate::control::lqr::{self, Gains, Tuning};
+use crate::control::model::Model;
 use crate::shared::{Command, SHARED};
 
+/// LQR gains for `tuning`, logged with how long the design took.
+pub fn design_gains(model: &Model, tuning: &Tuning) -> anyhow::Result<Gains> {
+    let start = Instant::now();
+    let gains = lqr::design(model, tuning).map_err(|e| anyhow::anyhow!("LQR design: {e}"))?;
+    log::info!(
+        "LQR design for {tuning:?} took {} ms: K = {:?}",
+        start.elapsed().as_millis(),
+        gains.k.0
+    );
+    Ok(gains)
+}
+
 /// Runs on the main thread (core 0) forever.
-pub fn run(mut wifi: Wifi) -> ! {
+pub fn run(mut wifi: Wifi, model: Model) -> ! {
     log::info!("Setpoint poller running on {:?}", cpu::core());
     while let Err(e) = wifi::connect(&mut wifi) {
         log::error!("WiFi connect failed, retrying: {e:?}");
@@ -25,6 +44,7 @@ pub fn run(mut wifi: Wifi) -> ! {
     let url = format!("{SERVER_URL}/device/segway");
     let mut http: Option<EspHttpConnection> = None;
     let mut since: Option<u64> = None;
+    let mut tuning = Tuning::DEFAULT;
 
     log::info!("Polling {url}");
     loop {
@@ -56,6 +76,7 @@ pub fn run(mut wifi: Wifi) -> ! {
                 if since != Some(cmd.version) {
                     log::info!("Command v{}: {cmd:?}", cmd.version);
                     SHARED.commands.publish(cmd);
+                    update_gains(&model, &mut tuning, cmd.lqr);
                 }
                 since = Some(cmd.version);
             }
@@ -67,6 +88,27 @@ pub fn run(mut wifi: Wifi) -> ! {
                 thread::sleep(RETRY_DELAY);
             }
         }
+    }
+}
+
+/// Redesign the gains if the tuning changed. Invalid tunings fall back to the default; a failed
+/// design keeps the previous gains.
+fn update_gains(model: &Model, current: &mut Tuning, requested: Tuning) {
+    let wanted = if requested.is_valid() {
+        requested
+    } else {
+        log::warn!("Invalid LQR tuning {requested:?}, using the default");
+        Tuning::DEFAULT
+    };
+    if wanted == *current {
+        return;
+    }
+    match design_gains(model, &wanted) {
+        Ok(gains) => {
+            SHARED.lqr.publish(gains);
+            *current = wanted;
+        }
+        Err(e) => log::error!("{e:#}, keeping the previous gains"),
     }
 }
 

@@ -15,21 +15,39 @@ use serde::{Deserialize, Serialize};
 // Same limits the firmware clamps to (SegwayCode/src/config.rs), rejected here so the web page
 // shows an error instead of the robot silently doing less than asked.
 pub const MAX_TRIM_DEG: f32 = 10.0;
-pub const MAX_LEAN_DEG: f32 = 10.0;
-pub const MAX_TURN: f32 = 0.3;
-/// Sanity bound on PID gains, far above anything that balances.
-pub const MAX_GAIN: f32 = 1000.0;
+pub const MAX_SPEED_MPS: f32 = 0.3;
+pub const MAX_YAW_RATE_DPS: f32 = 90.0;
+/// Motor supply: the LQR can't be told to expect more volts than there are.
+pub const MOTOR_SUPPLY_V: f32 = 9.0;
 
 // ---------------------------------------------------------------------------------------------
 // Command
 // ---------------------------------------------------------------------------------------------
 
-/// PID gains, acting on radians (kp: duty per rad, ki: duty per rad*s, kd: duty per rad/s).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-pub struct Gains {
-    pub kp: f32,
-    pub ki: f32,
-    pub kd: f32,
+/// LQR weights by Bryson's rule: the largest acceptable deviation of each state and of the
+/// motor voltage. Same as `lqr::Tuning` in the firmware, which designs the gains from it.
+/// Smaller limits make the robot fight that quantity harder.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LqrTuning {
+    pub max_position_m: f32,
+    pub max_pitch_deg: f32,
+    pub max_speed_mps: f32,
+    pub max_pitch_rate_dps: f32,
+    pub max_volts: f32,
+}
+
+impl Default for LqrTuning {
+    /// The firmware's defaults (lqr::Tuning::DEFAULT).
+    fn default() -> Self {
+        Self {
+            max_position_m: 0.1,
+            max_pitch_deg: 8.0,
+            max_speed_mps: 0.2,
+            max_pitch_rate_dps: 60.0,
+            max_volts: 9.0,
+        }
+    }
 }
 
 /// What the robot should do. Body of `GET /device/segway`.
@@ -39,13 +57,13 @@ pub struct Command {
     pub version: u64,
     /// Motors may run. Always starts off when the server starts.
     pub enabled: bool,
-    /// Balance point offset in degrees.
+    /// The pitch that counts as upright, in degrees.
     pub trim_deg: f32,
-    /// Driving: lean on top of the trim (+ forward). Reset by the dead-man timeout.
-    pub lean_deg: f32,
-    /// Driving: differential duty (+ left). Reset by the dead-man timeout.
-    pub turn: f32,
-    pub gains: Gains,
+    /// Driving: forward speed (+ forward). Reset by the dead-man timeout.
+    pub speed_mps: f32,
+    /// Driving: turn rate (+ left). Reset by the dead-man timeout.
+    pub yaw_rate_dps: f32,
+    pub lqr: LqrTuning,
 }
 
 /// The part of the command worth keeping across server restarts.
@@ -53,7 +71,7 @@ pub struct Command {
 #[serde(default)]
 pub struct Settings {
     pub trim_deg: f32,
-    pub gains: Gains,
+    pub lqr: LqrTuning,
 }
 
 /// Partial update from the web page, omitted fields are left unchanged.
@@ -61,16 +79,18 @@ pub struct Settings {
 pub struct CommandUpdate {
     pub enabled: Option<bool>,
     pub trim_deg: Option<f32>,
-    pub kp: Option<f32>,
-    pub ki: Option<f32>,
-    pub kd: Option<f32>,
+    pub max_position_m: Option<f32>,
+    pub max_pitch_deg: Option<f32>,
+    pub max_speed_mps: Option<f32>,
+    pub max_pitch_rate_dps: Option<f32>,
+    pub max_volts: Option<f32>,
 }
 
 /// Driving input from the web page. Has to be repeated while held (see the dead-man timeout).
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct Drive {
-    pub lean_deg: f32,
-    pub turn: f32,
+    pub speed_mps: f32,
+    pub yaw_rate_dps: f32,
 }
 
 #[derive(Debug, PartialEq)]
@@ -117,11 +137,11 @@ fn check_opt(field: &'static str, value: Option<f32>, min: f32, max: f32) -> Res
 }
 
 impl Command {
-    /// Disabled and standing still, with the saved trim and gains.
+    /// Disabled and standing still, with the saved trim and tuning.
     pub fn from_settings(settings: Settings) -> Self {
         Self {
             trim_deg: settings.trim_deg,
-            gains: settings.gains,
+            lqr: settings.lqr,
             ..Default::default()
         }
     }
@@ -129,7 +149,7 @@ impl Command {
     pub fn settings(&self) -> Settings {
         Settings {
             trim_deg: self.trim_deg,
-            gains: self.gains,
+            lqr: self.lqr,
         }
     }
 
@@ -137,48 +157,54 @@ impl Command {
     /// Returns whether the command changed. Does not touch `version`, the caller bumps it.
     pub fn apply(&mut self, u: &CommandUpdate) -> Result<bool, CommandError> {
         let trim = check_opt("trim_deg", u.trim_deg, -MAX_TRIM_DEG, MAX_TRIM_DEG)?;
-        let kp = check_opt("kp", u.kp, 0.0, MAX_GAIN)?;
-        let ki = check_opt("ki", u.ki, 0.0, MAX_GAIN)?;
-        let kd = check_opt("kd", u.kd, 0.0, MAX_GAIN)?;
+        // Zero would mean an infinite weight, the firmware rejects it
+        let position = check_opt("max_position_m", u.max_position_m, 0.005, 10.0)?;
+        let pitch = check_opt("max_pitch_deg", u.max_pitch_deg, 0.5, 45.0)?;
+        let speed = check_opt("max_speed_mps", u.max_speed_mps, 0.01, 5.0)?;
+        let pitch_rate = check_opt("max_pitch_rate_dps", u.max_pitch_rate_dps, 1.0, 2000.0)?;
+        let volts = check_opt("max_volts", u.max_volts, 0.1, MOTOR_SUPPLY_V)?;
 
         let before = *self;
         if let Some(enabled) = u.enabled {
             self.enabled = enabled;
             if !enabled {
                 // Don't start driving off with an old command when re-enabled
-                self.lean_deg = 0.0;
-                self.turn = 0.0;
+                self.speed_mps = 0.0;
+                self.yaw_rate_dps = 0.0;
             }
         }
         if let Some(v) = trim {
             self.trim_deg = v;
         }
-        if let Some(v) = kp {
-            self.gains.kp = v;
-        }
-        if let Some(v) = ki {
-            self.gains.ki = v;
-        }
-        if let Some(v) = kd {
-            self.gains.kd = v;
+        let t = &mut self.lqr;
+        for (value, field) in [
+            (position, &mut t.max_position_m),
+            (pitch, &mut t.max_pitch_deg),
+            (speed, &mut t.max_speed_mps),
+            (pitch_rate, &mut t.max_pitch_rate_dps),
+            (volts, &mut t.max_volts),
+        ] {
+            if let Some(v) = value {
+                *field = v;
+            }
         }
         Ok(*self != before)
     }
 
     pub fn drive(&mut self, d: Drive) -> Result<bool, CommandError> {
-        let lean = check("lean_deg", d.lean_deg, -MAX_LEAN_DEG, MAX_LEAN_DEG)?;
-        let turn = check("turn", d.turn, -MAX_TURN, MAX_TURN)?;
+        let speed = check("speed_mps", d.speed_mps, -MAX_SPEED_MPS, MAX_SPEED_MPS)?;
+        let yaw_rate = check("yaw_rate_dps", d.yaw_rate_dps, -MAX_YAW_RATE_DPS, MAX_YAW_RATE_DPS)?;
         let before = *self;
-        self.lean_deg = lean;
-        self.turn = turn;
+        self.speed_mps = speed;
+        self.yaw_rate_dps = yaw_rate;
         Ok(*self != before)
     }
 
-    /// Stop driving (lean and turn back to zero), still balancing.
+    /// Stop driving (speed and turn back to zero), still balancing in place.
     pub fn halt(&mut self) -> bool {
         let before = *self;
-        self.lean_deg = 0.0;
-        self.turn = 0.0;
+        self.speed_mps = 0.0;
+        self.yaw_rate_dps = 0.0;
         *self != before
     }
 
@@ -186,13 +212,13 @@ impl Command {
     pub fn stop(&mut self) -> bool {
         let before = *self;
         self.enabled = false;
-        self.lean_deg = 0.0;
-        self.turn = 0.0;
+        self.speed_mps = 0.0;
+        self.yaw_rate_dps = 0.0;
         *self != before
     }
 
     pub fn is_driving(&self) -> bool {
-        self.lean_deg != 0.0 || self.turn != 0.0
+        self.speed_mps != 0.0 || self.yaw_rate_dps != 0.0
     }
 }
 
@@ -288,6 +314,24 @@ pub struct Sample {
     pub tof_x_m: Option<f32>,
     #[serde(default)]
     pub tof_result: Option<TofResult>,
+
+    // The controller's Kalman filter and reference, null while not balancing.
+    /// Axle position since balancing started, m.
+    #[serde(default)]
+    pub kf_x_m: Option<f32>,
+    #[serde(default)]
+    pub kf_v_mps: Option<f32>,
+    /// Pitch relative to the trim.
+    #[serde(default)]
+    pub kf_pitch_deg: Option<f32>,
+    /// Wall position along the ToF axis, same frame as kf_x_m.
+    #[serde(default)]
+    pub kf_wall_m: Option<f32>,
+    /// Where the driving command wants the robot.
+    #[serde(default)]
+    pub ref_x_m: Option<f32>,
+    #[serde(default)]
+    pub ref_v_mps: Option<f32>,
 }
 
 /// Outcome of a ToF measurement, same as `WallResult` in the firmware's control/wall.rs.
@@ -329,7 +373,7 @@ impl TofResult {
     }
 }
 
-pub const CSV_HEADER: &str = "t_us,mode,pitch_deg,pitch_rate_dps,yaw_rate_dps,target_deg,u_left,u_right,ax,ay,az,gx,gy,gz,loop_us,rate_hz,dropped,link_ok,tof_t_us,tof_range_mm,tof_status,tof_sigma_mm,tof_signal_mcps,tof_pitch_deg,tof_x_m,tof_result";
+pub const CSV_HEADER: &str = "t_us,mode,pitch_deg,pitch_rate_dps,yaw_rate_dps,target_deg,u_left,u_right,ax,ay,az,gx,gy,gz,loop_us,rate_hz,dropped,link_ok,tof_t_us,tof_range_mm,tof_status,tof_sigma_mm,tof_signal_mcps,tof_pitch_deg,tof_x_m,tof_result,kf_x_m,kf_v_mps,kf_pitch_deg,kf_wall_m,ref_x_m,ref_v_mps";
 
 /// Empty CSV cell for a missing value.
 fn cell<T: fmt::Display>(v: Option<T>) -> String {
@@ -341,7 +385,7 @@ impl Sample {
         let [ax, ay, az] = self.accel;
         let [gx, gy, gz] = self.gyro;
         format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             self.t_us,
             self.mode.as_str(),
             self.pitch_deg,
@@ -368,6 +412,12 @@ impl Sample {
             cell(self.tof_pitch_deg),
             cell(self.tof_x_m),
             cell(self.tof_result.map(TofResult::as_str)),
+            cell(self.kf_x_m),
+            cell(self.kf_v_mps),
+            cell(self.kf_pitch_deg),
+            cell(self.kf_wall_m),
+            cell(self.ref_x_m),
+            cell(self.ref_v_mps),
         )
     }
 }
@@ -489,6 +539,12 @@ mod tests {
             tof_pitch_deg: Some(0.5),
             tof_x_m: Some(0.53),
             tof_result: Some(TofResult::Valid),
+            kf_x_m: Some(0.01),
+            kf_v_mps: Some(0.0),
+            kf_pitch_deg: Some(0.4),
+            kf_wall_m: Some(0.54),
+            ref_x_m: Some(0.0),
+            ref_v_mps: Some(0.0),
         }
     }
 
@@ -509,16 +565,18 @@ mod tests {
             version: 3,
             enabled: true,
             trim_deg: 1.5,
-            lean_deg: 0.0,
-            turn: 0.0,
-            gains: Gains { kp: 6.0, ki: 0.0, kd: 0.25 },
+            speed_mps: 0.0,
+            yaw_rate_dps: 0.0,
+            // Exactly representable in f32, so the JSON compares equal
+            lqr: LqrTuning { max_position_m: 0.125, max_pitch_deg: 8.0, max_speed_mps: 0.25, max_pitch_rate_dps: 60.0, max_volts: 9.0 },
         };
         let json = serde_json::to_value(cmd).unwrap();
         assert_eq!(
             json,
             serde_json::json!({
-                "version": 3, "enabled": true, "trim_deg": 1.5, "lean_deg": 0.0, "turn": 0.0,
-                "gains": {"kp": 6.0, "ki": 0.0, "kd": 0.25}
+                "version": 3, "enabled": true, "trim_deg": 1.5, "speed_mps": 0.0, "yaw_rate_dps": 0.0,
+                "lqr": {"max_position_m": 0.125, "max_pitch_deg": 8.0, "max_speed_mps": 0.25,
+                        "max_pitch_rate_dps": 60.0, "max_volts": 9.0}
             })
         );
     }
@@ -550,7 +608,7 @@ mod tests {
         assert_eq!(s.tof_range_mm, Some(1050));
         assert_eq!(s.tof_x_m, None);
         assert_eq!(s.tof_result, Some(TofResult::Floor));
-        assert!(s.csv_line().trim_end().ends_with(",0.3,,floor"));
+        assert!(s.csv_line().trim_end().ends_with(",0.3,,floor,,,,,,"));
 
         let valid: Sample =
             serde_json::from_str(&body.replace("null", "0.83").replace("floor", "valid")).unwrap();
@@ -593,11 +651,13 @@ mod tests {
         let mut cmd = Command::default();
         let bad = CommandUpdate {
             enabled: Some(true),
-            kp: Some(5.0),
-            kd: Some(-1.0),
+            max_pitch_deg: Some(5.0),
+            max_volts: Some(0.0),
             ..Default::default()
         };
-        assert!(matches!(cmd.apply(&bad), Err(CommandError::OutOfRange { field: "kd", .. })));
+        assert!(matches!(cmd.apply(&bad), Err(CommandError::OutOfRange { field: "max_volts", .. })));
+        let too_many_volts = CommandUpdate { max_volts: Some(12.0), ..Default::default() };
+        assert!(cmd.apply(&too_many_volts).is_err());
         assert_eq!(cmd, Command::default());
 
         let nan = CommandUpdate {
@@ -612,19 +672,20 @@ mod tests {
         let mut cmd = Command::default();
         let u = CommandUpdate {
             trim_deg: Some(1.0),
-            kp: Some(6.0),
+            max_pitch_deg: Some(6.0),
             ..Default::default()
         };
         assert_eq!(cmd.apply(&u), Ok(true));
         assert_eq!(cmd.apply(&u), Ok(false));
-        assert_eq!(cmd.settings(), Settings { trim_deg: 1.0, gains: Gains { kp: 6.0, ki: 0.0, kd: 0.0 } });
+        let lqr = LqrTuning { max_pitch_deg: 6.0, ..Default::default() };
+        assert_eq!(cmd.settings(), Settings { trim_deg: 1.0, lqr });
     }
 
     #[test]
     fn disabling_stops_driving() {
         let mut cmd = Command::default();
         cmd.apply(&CommandUpdate { enabled: Some(true), ..Default::default() }).unwrap();
-        cmd.drive(Drive { lean_deg: 3.0, turn: 0.1 }).unwrap();
+        cmd.drive(Drive { speed_mps: 0.2, yaw_rate_dps: 30.0 }).unwrap();
         assert!(cmd.is_driving());
         cmd.apply(&CommandUpdate { enabled: Some(false), ..Default::default() }).unwrap();
         assert!(!cmd.is_driving());
@@ -633,9 +694,9 @@ mod tests {
     #[test]
     fn drive_limits() {
         let mut cmd = Command::default();
-        assert!(cmd.drive(Drive { lean_deg: MAX_LEAN_DEG + 1.0, turn: 0.0 }).is_err());
-        assert!(cmd.drive(Drive { lean_deg: 0.0, turn: -MAX_TURN - 0.1 }).is_err());
-        assert_eq!(cmd.drive(Drive { lean_deg: 2.0, turn: -0.1 }), Ok(true));
+        assert!(cmd.drive(Drive { speed_mps: MAX_SPEED_MPS + 0.1, yaw_rate_dps: 0.0 }).is_err());
+        assert!(cmd.drive(Drive { speed_mps: 0.0, yaw_rate_dps: -MAX_YAW_RATE_DPS - 1.0 }).is_err());
+        assert_eq!(cmd.drive(Drive { speed_mps: 0.1, yaw_rate_dps: -20.0 }), Ok(true));
         assert!(cmd.halt());
         assert!(!cmd.halt());
     }
@@ -656,9 +717,13 @@ mod tests {
         let path = dir.join("settings.json");
 
         assert_eq!(load_settings(&path).unwrap(), Settings::default());
-        let s = Settings { trim_deg: -0.5, gains: Gains { kp: 8.0, ki: 1.0, kd: 0.3 } };
+        let s = Settings { trim_deg: -0.5, lqr: LqrTuning { max_volts: 6.0, ..Default::default() } };
         save_settings(&path, &s).unwrap();
         assert_eq!(load_settings(&path).unwrap(), s);
+
+        // A settings file from the PID version: trim kept, gains ignored, default tuning
+        std::fs::write(&path, r#"{"trim_deg": 1.5, "gains": {"kp": 6.0, "ki": 0.0, "kd": 0.3}}"#).unwrap();
+        assert_eq!(load_settings(&path).unwrap(), Settings { trim_deg: 1.5, lqr: LqrTuning::default() });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
