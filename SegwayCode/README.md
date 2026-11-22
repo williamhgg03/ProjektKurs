@@ -57,15 +57,17 @@ When the server link is lost, the robot **keeps balancing** in place with speed 
 
 ## Controller
 
-The balance controller is the LQR from the `segway-math` branch (`segway.tex`, `segway_LQR.m`), with its mistakes fixed. The header of `src/control/model.rs` lists them: grams used as kilograms, the wheel width in mm, the wrong wheel spin inertia, the wheel track, 12 V instead of 9 V, a double-counted force in the tex, and a missing term in the simulation.
+The balance controller is the LQR from the `segway-math` branch (`segway.tex`, `segway_LQR.m`), with its mistakes fixed. The header of `src/control/model.rs` lists them: grams used as kilograms, the wheel width in mm, the wrong wheel spin inertia, the wheel track, 12 V instead of 9 V, a double-counted force in the tex, a missing term in the simulation, and an ideal motor (no gearbox losses, no rotor inertia, too low a winding resistance) that made the motors look about 3x stronger than the robot's N20 gear motors.
 
 - **Model:** q = [θ_wL, θ_wR, θ_b] (absolute wheel angles, body pitch), input = motor volts. It is linearised upright and discretised with a zero-order hold at the 200 Hz loop rate. Parameters are in `config::ROBOT`.
 - **LQR:** weights by Bryson's rule from five limits (position, pitch, speed, pitch rate, volts), set on the web page. Core 0 solves the discrete Riccati equation (doubling algorithm, a few ms) at boot and on every tuning change, and hands the gains to core 1 through `SHARED.lqr`.
 - **Kalman filter:** the robot has no encoders, so the wheel angles and speeds are estimated from the model and the applied voltage. Four measurements correct it:
   - gyro pitch rate
-  - accelerometer pitch, modelled including the robot's own acceleration
+  - the complementary filter's pitch (gyro + accelerometer, independent of the motor model)
   - yaw rate, which gives the wheel speed difference
   - ToF wall distance, which gives position; a different wall after turning is re-latched
+
+  Its process noise is mostly an unknown motor torque, scaled with the applied voltage. When the body moves differently than the model predicts, it moves the wheel speeds by the motor-free momentum balance, so the estimate follows the real motors. The first version also fed the raw accelerometer in, with the acceleration predicted from the voltage. On the robot the motors were weaker than modelled, the missing acceleration was read as lean, and it fell over.
 - **Delay compensation:** the MPU-6050's low-pass filter makes readings about 5 ms old. The filter estimates the state at that time, and the LQR acts on it predicted forward through the voltages applied since. Without this the loop limit-cycles.
 - **Driving:** the web page's buttons command a speed and a turn rate. These move the LQR's reference, and releasing them holds the position.
 
@@ -75,7 +77,7 @@ The balance controller is the LQR from the `segway-math` branch (`segway.tex`, `
 rustc --edition 2024 --test -O host_tests/controller.rs -o /tmp/controller && /tmp/controller --nocapture
 ```
 
-It covers balancing from 5°, position hold with and without the ToF, speed tracking, turning, and ±20–30 % model error. It also runs a grid of sensor delays of 1–9 ms against model and motor-gain errors, which is what the Kalman noise settings in `config::KF_NOISE` were chosen with. A different controller plugs in as another `controller::Controller`, swapped in `control::run`.
+It covers balancing from 5°, position hold with and without the ToF, speed tracking, turning, and ±20–30 % model error. It also runs a grid of 3–7 ms sensor delay against motors 0.4–1.6x as strong and 0–3x the rotor inertia (`robust_to_motor_errors`), which is what the Kalman noise settings in `config::KF_NOISE` and the default LQR tuning were chosen with. A different controller plugs in as another `controller::Controller`, swapped in `control::run`.
 
 ## Before the first run
 
@@ -83,7 +85,7 @@ It covers balancing from 5°, position hold with and without the ToF, speed trac
 2. **IMU mounting:** set `IMU_FORWARD` / `IMU_LEFT` / `IMU_UP` in `src/config.rs`. Tilt the robot forward and check that the logged pitch goes positive.
 3. **Motor direction:** with the wheels in the air, positive duty must drive the robot forward. Use `MOTOR_LEFT_INVERT` / `MOTOR_RIGHT_INVERT` to correct it.
 4. **ToF mounting:** check `TOF_HEIGHT_M`, `TOF_X_OFFSET_M` and `TOF_FACING_FORWARD` in `src/config.rs`. With the robot upright and facing a wall, `tof_x_m` must match a tape measure from the axle to the wall.
-5. **Model:** check `config::ROBOT` (from the segway-math branch), especially the wheel track (`WHEEL_TRACK_M`, marked VERIFY), and measure `IMU_HEIGHT_M` (IMU above the axle, a placeholder now). `MOTOR_SUPPLY_V` must match the motor supply.
+5. **Model:** check `config::ROBOT`, especially the wheel track (`WHEEL_TRACK_M`, marked VERIFY) and the motor's winding resistance (`rm`, marked MEASURE: multimeter across a motor's terminals, turning the shaft a little between readings and taking the lowest). `MOTOR_SUPPLY_V` must match the motor supply.
 6. **First balance:** hold the robot with the wheels free, enable it and tilt it by hand. The wheels must drive towards the lean. Check that `kf_pitch_deg` follows `pitch_deg` in the telemetry before letting go.
 7. **WiFi:** `cp wifi.env.example wifi.env` and fill it in, or copy the one from `hello_esp32`.
 
@@ -102,8 +104,8 @@ cargo run --release     # flash and open the monitor
 
 ```json
 {"version": 3, "enabled": true, "trim_deg": 1.5, "speed_mps": 0.0, "yaw_rate_dps": 0.0,
- "lqr": {"max_position_m": 0.1, "max_pitch_deg": 8.0, "max_speed_mps": 0.2,
-         "max_pitch_rate_dps": 60.0, "max_volts": 9.0}}
+ "lqr": {"max_position_m": 0.3, "max_pitch_deg": 20.0, "max_speed_mps": 0.5,
+         "max_pitch_rate_dps": 150.0, "max_volts": 9.0}}
 ```
 
 - Every field is optional and defaults to 0 / false; a missing or invalid `lqr` uses the values above.

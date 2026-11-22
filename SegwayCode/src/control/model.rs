@@ -8,9 +8,13 @@
 //   M  = [α+γ+β  α−β    h ]      α = mb lw²/4            h  = mb lb lw/2
 //        [α−β    α+γ+β  h ]      β = lw²/L² (Ibzz + 2 Iwzz)
 //        [h      h      Jb]      γ = mw lw² + Iwxx       Jb = mb lb² + Ibyy
-//   C  = cm [1 0 −1; 0 1 −1; −1 −1 2]    cm = Ke Kt/Rm + bf   (motor back-EMF + friction act
-//   K  = diag(0, 0, −mb g lb)                                   on wheel speed relative to body)
-//   Bm = km [1 0; 0 1; −1 −1]            km = Kt/Rm           (reaction torque on the body)
+//        + Jm S                   S = [1 0 −1; 0 1 −1; −1 −1 2]
+//   C  = cm S                     cm = η Ke Kt/Rm + bf   (motor back-EMF + friction act on
+//   K  = diag(0, 0, −mb g lb)                            the wheel speed relative to the body)
+//   Bm = km [1 0; 0 1; −1 −1]     km = η Kt/Rm           (reaction torque on the body)
+//
+// Jm is the motor rotor's inertia seen at the wheel (rotor inertia × gear ratio²) and η the
+// gearbox efficiency. Both act on the motor's own angle, wheel minus body, hence S.
 //
 // State x = [q; q̇], ẋ = A x + B u. The derivation (Lagrangian, Euler-Lagrange equations,
 // linearisation) checks out. These are the mistakes in the branch that are fixed here or in
@@ -32,6 +36,11 @@
 //     on the zero-order-hold discretisation here (lqr.rs).
 //  9. The LQR needs wheel angles and speeds; the robot has no encoders, so they are estimated
 //     by a Kalman filter on this same model (kalman.rs).
+// 10. The branch's motor (Kt = Ke = 0.191, Rm = 4.4 Ω) is an ideal motor with a lossless
+//     gearbox and no rotor. The robot's N20-size 6 V / 300 rpm gear motors are much weaker and
+//     slower: Rm is larger, the gearbox loses torque (η) and the rotor, geared up ~100:1, adds
+//     inertia comparable to the whole robot's (Jm). With the branch's values the model expects
+//     about 3x the torque the motors have, and the first balancing test fell over because of it.
 //
 // Pure, no crate imports (host-tested through host_tests/controller.rs).
 
@@ -65,6 +74,10 @@ pub struct Params {
     pub ke: f64,
     pub kt: f64,
     pub rm: f64,
+    /// Fraction of the motor's torque the gearbox delivers.
+    pub gear_efficiency: f64,
+    /// Rotor inertia seen at the wheel (rotor inertia × gear ratio²), kg m².
+    pub rotor_inertia: f64,
     /// Viscous friction, N m s/rad.
     pub bf: f64,
     pub g: f64,
@@ -83,12 +96,23 @@ pub const fn disc_inertia(m: f64, r: f64, w: f64) -> (f64, f64) {
 impl Params {
     /// Motor back-EMF plus friction, torque per rad/s of wheel speed relative to the body.
     pub fn cm(&self) -> f64 {
-        self.ke * self.kt / self.rm + self.bf
+        self.gear_efficiency * self.ke * self.kt / self.rm + self.bf
     }
 
     /// Stall torque per volt.
     pub fn km(&self) -> f64 {
-        self.kt / self.rm
+        self.gear_efficiency * self.kt / self.rm
+    }
+
+    /// The same robot with the motors' torque per volt and rotor inertia scaled, for robustness
+    /// tests.
+    #[cfg(test)]
+    pub fn motors_scaled(&self, torque: f64, inertia: f64) -> Self {
+        Self {
+            gear_efficiency: self.gear_efficiency * torque,
+            rotor_inertia: self.rotor_inertia * inertia,
+            ..*self
+        }
     }
 
     /// The same robot with every mass, length and inertia scaled, for robustness tests.
@@ -119,9 +143,6 @@ pub struct Model {
     /// Discrete (zero-order hold): x[k+1] = Ad x[k] + Bd u[k].
     pub ad: Mat<NX, NX>,
     pub bd: Mat<NX, NU>,
-    /// Accelerations q̈ = qdd_x x + qdd_u u (the lower half of A and B).
-    pub qdd_x: Mat<3, NX>,
-    pub qdd_u: Mat<3, NU>,
 }
 
 impl Model {
@@ -135,12 +156,14 @@ impl Model {
         let jb = mb * lb * lb + p.body_iyy;
         let (cm, km) = (p.cm(), p.km());
 
+        // The motor's angle (wheel relative to body) in the generalised coordinates
+        let s = Mat::from_rows([[1.0, 0.0, -1.0], [0.0, 1.0, -1.0], [-1.0, -1.0, 2.0]]);
         let m = Mat::from_rows([
             [alpha + gamma + beta, alpha - beta, h],
             [alpha - beta, alpha + gamma + beta, h],
             [h, h, jb],
-        ]);
-        let c = Mat::from_rows([[1.0, 0.0, -1.0], [0.0, 1.0, -1.0], [-1.0, -1.0, 2.0]]).scale(cm);
+        ]) + s.scale(p.rotor_inertia);
+        let c = s.scale(cm);
         let k = Mat::<3, 3>::diag([0.0, 0.0, -mb * p.g * lb]);
         let bm = Mat::from_rows([[1.0, 0.0], [0.0, 1.0], [-1.0, -1.0]]).scale(km);
 
@@ -169,8 +192,6 @@ impl Model {
             b,
             ad: e.block(0, 0),
             bd: e.block(0, NX),
-            qdd_x,
-            qdd_u,
         };
         (model.ad.is_finite() && model.bd.is_finite()).then_some(model)
     }

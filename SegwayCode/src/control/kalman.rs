@@ -6,11 +6,24 @@
 // the voltage actually applied. Measurements, each a scalar update (no matrix inverse):
 //
 //   gyro pitch rate   ωb
-//   accel pitch       atan2 of the accelerometer = θb - ẍ_imu/g, ẍ_imu = lw(θ̈L+θ̈R)/2 + h θ̈b
-//                     with θ̈ from the model (linear in x and u). This is what makes the
-//                     robot's acceleration, and so the wheels, observable without encoders.
+//   pitch             the complementary filter's (gyro + accelerometer) pitch, θb
 //   yaw rate          (lw/L)(ωR - ωL)
 //   ToF               X_wall - f lw(θL+θR)/2   (f = +1 facing forward), when a valid one arrives
+//
+// Robustness to the motor model, which is the least certain part (model.rs, mistake 10):
+//
+// - Pitch and pitch rate come from the IMU alone and are trusted far more than the model. The
+//   first version fed the raw accelerometer in as θb - ẍ/g with the acceleration ẍ predicted
+//   from the motor voltage: when the motors were weaker than modelled, the missing acceleration
+//   was read as forward lean, more lean asked for more voltage, and the robot fell over.
+//
+// - Process noise is mostly an unknown motor torque: Bd Σ Bdᵀ with a per-wheel voltage error
+//   σ = motor_volts + motor_gain·|u|. Every motor error (torque constant, gearbox, rotor
+//   inertia, back-EMF) is a torque between wheel and body, and the sum of the three equations
+//   of motion has no motor terms in it at all (the angular momentum about the wheel contact
+//   changes only by gravity). With the noise in that direction, when the gyro sees the body
+//   move differently than predicted, the filter moves the wheel speeds in the proportion this
+//   motor-free relation dictates, so the wheel estimate follows the real motors.
 //
 // The ToF update is gated at 3 sigma; after several outliers in a row the robot is looking at
 // a different wall (it turned), and X_wall is re-latched instead of dragging the position.
@@ -32,15 +45,19 @@ const GATE_SIGMA: f32 = 3.0;
 /// Noise levels. Process noise as densities (per √s), measurement noise as standard deviations.
 #[derive(Debug, Clone, Copy)]
 pub struct Noise {
-    /// Unmodelled wheel and body accelerations, rad/s per √s.
+    /// Motor error as a voltage on each wheel, V per sample: a constant part plus a fraction of
+    /// the voltage applied (the motor constants are uncertain by a factor).
+    pub motor_volts: f32,
+    pub motor_gain: f32,
+    /// Other unmodelled wheel and body accelerations (bumps, floor), rad/s per √s.
     pub wheel_rate: f32,
     pub pitch_rate: f32,
     /// How fast the wall may move, m per √s.
     pub wall: f32,
     /// rad/s
     pub gyro: f32,
-    /// rad
-    pub accel_pitch: f32,
+    /// Complementary-filter pitch, rad.
+    pub pitch: f32,
     /// rad/s
     pub yaw_rate: f32,
     /// Lower bound on the ToF's own sigma, m.
@@ -62,9 +79,7 @@ pub struct Kalman {
     bd: Mat<NK, NU, f32>,
     qd: Mat<NK, NK, f32>,
     h_gyro: [f32; NK],
-    h_accel: [f32; NK],
-    /// Accelerometer feedthrough of the input.
-    d_accel: [f32; NU],
+    h_pitch: [f32; NK],
     h_yaw: [f32; NK],
     h_tof: [f32; NK],
     noise: Noise,
@@ -77,10 +92,10 @@ pub struct Kalman {
 }
 
 impl Kalman {
-    /// `imu_height`: IMU above the axle (m). `tof_facing`: +1 the ToF looks forward, -1 back.
-    pub fn new(model: &Model, noise: Noise, imu_height: f64, tof_facing: f32) -> Self {
+    /// `tof_facing`: +1 the ToF looks forward, -1 back.
+    pub fn new(model: &Model, noise: Noise, tof_facing: f32) -> Self {
         let p = &model.params;
-        let (lw, track, g, dt) = (p.wheel_radius, p.track, p.g, model.dt);
+        let (lw, track, dt) = (p.wheel_radius, p.track, model.dt);
 
         let mut ad = Mat::<NK, NK>::identity();
         ad.set_block(0, 0, &model.ad);
@@ -98,23 +113,10 @@ impl Kalman {
         qd[(5, 5)] = (noise.pitch_rate as f64).powi(2) * dt;
         qd[(WALL, WALL)] = (noise.wall as f64).powi(2) * dt;
 
-        // ẍ_imu / g as a function of x and u
-        let mut h_accel = [0.0f32; NK];
-        let mut d_accel = [0.0f32; NU];
-        let wheels = lw / (2.0 * g);
-        let body = imu_height / g;
-        for j in 0..NX {
-            let qdd = wheels * (model.qdd_x[(0, j)] + model.qdd_x[(1, j)]) + body * model.qdd_x[(2, j)];
-            h_accel[j] = -qdd as f32;
-        }
-        h_accel[2] += 1.0;
-        for i in 0..NU {
-            let qdd = wheels * (model.qdd_u[(0, i)] + model.qdd_u[(1, i)]) + body * model.qdd_u[(2, i)];
-            d_accel[i] = -qdd as f32;
-        }
-
         let mut h_gyro = [0.0; NK];
         h_gyro[5] = 1.0;
+        let mut h_pitch = [0.0; NK];
+        h_pitch[2] = 1.0;
         let mut h_yaw = [0.0; NK];
         h_yaw[3] = -(lw / track) as f32;
         h_yaw[4] = (lw / track) as f32;
@@ -128,8 +130,7 @@ impl Kalman {
             bd: bd.cast(),
             qd: qd.cast(),
             h_gyro,
-            h_accel,
-            d_accel,
+            h_pitch,
             h_yaw,
             h_tof,
             noise,
@@ -165,6 +166,16 @@ impl Kalman {
     pub fn predict(&mut self, u: [f32; NU]) {
         self.x = self.propagate(&self.x, u);
         self.p = self.ad * self.p * self.ad.transpose() + self.qd;
+        // Motor torque error, in the direction each motor's voltage acts
+        for (w, &volts) in u.iter().enumerate() {
+            let sd = self.noise.motor_volts + self.noise.motor_gain * volts.abs();
+            let var = sd * sd;
+            for i in 0..NK {
+                for j in 0..NK {
+                    self.p[(i, j)] += var * self.bd[(i, w)] * self.bd[(j, w)];
+                }
+            }
+        }
         self.p.symmetrize();
     }
 
@@ -194,12 +205,10 @@ impl Kalman {
         self.update(&h, 0.0, rate, r * r, None);
     }
 
-    /// Accelerometer pitch (trim removed), rad, with the voltage applied since the last sample.
-    pub fn update_accel_pitch(&mut self, pitch: f32, u: [f32; NU]) {
-        let h = self.h_accel;
-        let feedthrough = self.d_accel[0] * u[0] + self.d_accel[1] * u[1];
-        let r = self.noise.accel_pitch;
-        self.update(&h, feedthrough, pitch, r * r, None);
+    /// Complementary-filter pitch (trim removed), rad.
+    pub fn update_pitch(&mut self, pitch: f32) {
+        let (h, r) = (self.h_pitch, self.noise.pitch);
+        self.update(&h, 0.0, pitch, r * r, None);
     }
 
     /// Gyro yaw rate, rad/s (positive turning left).

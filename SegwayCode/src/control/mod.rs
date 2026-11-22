@@ -87,8 +87,6 @@ pub struct State {
     pub pitch_rate: f32,
     /// rad/s, positive = turning left.
     pub yaw_rate: f32,
-    /// Pitch from the accelerometer's gravity direction alone, rad (for the Kalman filter).
-    pub accel_pitch: f32,
 }
 
 /// Duty sent to the motors, -1..1, positive = forward.
@@ -175,7 +173,7 @@ fn run(hw: ControlHw, telemetry: SyncSender<Telemetry>, model: Model) -> anyhow:
     let mut control = ControlLoop::new(
         motors,
         ComplementaryFilter::new(bias),
-        Lqr::new(&model, KF_NOISE, IMU_HEIGHT_M, tof_facing, CONTROL_LIMITS),
+        Lqr::new(&model, KF_NOISE, tof_facing, CONTROL_LIMITS),
         telemetry,
     );
     loop {
@@ -436,7 +434,6 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             pitch: state.pitch,
             pitch_rate: state.pitch_rate,
             yaw_rate: state.yaw_rate,
-            accel_pitch: state.accel_pitch,
             wall,
         };
 

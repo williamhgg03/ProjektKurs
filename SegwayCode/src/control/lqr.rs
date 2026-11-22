@@ -36,11 +36,15 @@ pub struct Tuning {
 }
 
 impl Tuning {
+    /// Gentle enough to stay stable when the real motors are 0.4..1.6x as strong as modelled
+    /// and their rotor inertia is 0..3x the estimate (host_tests: robust_to_motor_errors). The
+    /// first default (0.1 m, 8°, 0.2 m/s, 60°/s) gave twice the pitch-rate gain and went
+    /// unstable with one sample of sensor delay as soon as the motors were faster than modelled.
     pub const DEFAULT: Self = Self {
-        max_position_m: 0.1,
-        max_pitch_deg: 8.0,
-        max_speed_mps: 0.2,
-        max_pitch_rate_dps: 60.0,
+        max_position_m: 0.3,
+        max_pitch_deg: 20.0,
+        max_speed_mps: 0.5,
+        max_pitch_rate_dps: 150.0,
         max_volts: 9.0,
     };
 

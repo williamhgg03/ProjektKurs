@@ -41,10 +41,10 @@ impl Default for LqrTuning {
     /// The firmware's defaults (lqr::Tuning::DEFAULT).
     fn default() -> Self {
         Self {
-            max_position_m: 0.1,
-            max_pitch_deg: 8.0,
-            max_speed_mps: 0.2,
-            max_pitch_rate_dps: 60.0,
+            max_position_m: 0.3,
+            max_pitch_deg: 20.0,
+            max_speed_mps: 0.5,
+            max_pitch_rate_dps: 150.0,
             max_volts: 9.0,
         }
     }

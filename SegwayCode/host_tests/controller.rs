@@ -25,13 +25,15 @@ use control::model::{Model, Params};
 const DT: f64 = 0.005;
 const SUBSTEPS: usize = 5;
 const WALL_AT: f64 = 1.0;
+/// MPU-6050 above the axle, for the simulated accelerometer.
+const IMU_HEIGHT_M: f64 = 0.05;
 
 fn model() -> Model {
     Model::new(&config::ROBOT, DT).unwrap()
 }
 
 fn controller(model: &Model) -> Lqr {
-    let mut c = Lqr::new(model, config::KF_NOISE, config::IMU_HEIGHT_M, 1.0, config::CONTROL_LIMITS);
+    let mut c = Lqr::new(model, config::KF_NOISE, 1.0, config::CONTROL_LIMITS);
     c.set_gains(&lqr::design(model, &Tuning::DEFAULT).unwrap());
     c
 }
@@ -62,7 +64,13 @@ fn plant_derivative(p: &Params, y: &Plant, v: [f64; 2]) -> (Plant, [f64; 3]) {
     let coupling = 2.0 * lw * lw / (l * l) * d * omb * s * c * (mb * lb * lb + p.body_ixx - p.body_izz);
     let j = p.wheel_mass * lw * lw + p.wheel_spin_inertia;
     let b = mb * lw * lw / 4.0;
-    let m = Mat::from_rows([[b + j + h, b - h, cc], [b - h, b + j + h, cc], [cc, cc, a]]);
+    // The motor rotors turn with the wheel relative to the body
+    let jm = p.rotor_inertia;
+    let m = Mat::from_rows([
+        [b + j + h + jm, b - h, cc - jm],
+        [b - h, b + j + h + jm, cc - jm],
+        [cc - jm, cc - jm, a + 2.0 * jm],
+    ]);
 
     // The term segway_simulation.m left out
     let centripetal = mb * lb * lw / 2.0 * omb * omb * s;
@@ -181,13 +189,25 @@ fn simulate(mut sc: Scenario) -> Vec<Sample> {
     let mut y: Plant = [0.0; 9];
     y[2] = sc.initial_pitch_deg.to_radians();
 
-    let meas = |y: &Plant, qdd: [f64; 3], noise: &mut Rng, wall: Option<(f32, f32)>| Measurements {
-        pitch: (y[2] + noise.gauss(0.2f64.to_radians())) as f32,
-        pitch_rate: (y[5] + noise.gauss(0.5f64.to_radians())) as f32,
-        yaw_rate: (p.wheel_radius / p.track * (y[4] - y[3]) + noise.gauss(1f64.to_radians())) as f32,
-        accel_pitch: (accel_pitch(&p, &y, qdd, config::IMU_HEIGHT_M) + noise.gauss(2f64.to_radians()))
-            as f32,
-        wall,
+    // The firmware's complementary filter (estimator.rs) on the simulated gyro and
+    // accelerometer. The accelerometer sees the robot's acceleration as tilt, and vibration
+    // It runs long before balancing starts, so it starts settled
+    let alpha = config::COMP_FILTER_TAU_S as f64 / (config::COMP_FILTER_TAU_S as f64 + DT);
+    let mut comp: Option<f64> = Some(y[2]);
+    let mut meas = |y: &Plant, qdd: [f64; 3], noise: &mut Rng, wall: Option<(f32, f32)>| {
+        let rate = y[5] + noise.gauss(0.5f64.to_radians());
+        let accel = accel_pitch(&p, y, qdd, IMU_HEIGHT_M) + noise.gauss(5f64.to_radians());
+        let pitch = match comp {
+            None => accel,
+            Some(prev) => alpha * (prev + rate * DT) + (1.0 - alpha) * accel,
+        };
+        comp = Some(pitch);
+        Measurements {
+            pitch: pitch as f32,
+            pitch_rate: rate as f32,
+            yaw_rate: (p.wheel_radius / p.track * (y[4] - y[3]) + noise.gauss(1f64.to_radians())) as f32,
+            wall,
+        }
     };
 
     let qdd0 = plant_derivative(&p, &y, [0.0; 2]).1;
@@ -384,7 +404,9 @@ fn balances_from_5_degrees() {
     let trace = simulate(Scenario::new(5.0, 6.0));
     summary("from 5 deg", &trace);
     assert!(trace.last().unwrap().t > 5.9, "fell over");
-    assert!(max_abs(after(&trace, 2.0).map(|s| s.pitch)) < 0.5);
+    // The pitch measurement (complementary filter on a vibrating accelerometer) is itself
+    // noisy to ~0.3 deg rms, so the robot wanders by about that much
+    assert!(max_abs(after(&trace, 2.0).map(|s| s.pitch)) < 1.0);
     assert!(max_abs(trace.iter().flat_map(|s| s.volts.map(|v| v as f64))) <= 9.0 + 1e-6);
     let last = trace.last().unwrap();
     assert!(last.x.abs() < 0.02, "x {}", last.x);
@@ -428,12 +450,52 @@ fn robust_to_delay_and_model_errors() {
             sc.motor_gain = motor_gain;
             let case = format!("{delay_ms} ms delay, model x{scale}, motor gain x{motor_gain}");
             match late(&simulate(sc), 3.0, 6.0) {
-                Some((pitch, x, volts)) if pitch < 1.0 && x < 0.05 && volts < 3.0 => {}
+                Some((pitch, x, volts)) if pitch < 1.5 && x < 0.05 && volts < 3.0 => {}
                 other => failures.push(format!("{case}: {other:?}")),
             }
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn robust_to_motor_errors() {
+    // The motors are the least certain part of the model (model.rs, mistake 10): the winding
+    // resistance and gearbox efficiency set the torque per volt, the rotor inertia is a guess.
+    // The controller must balance with motors 0.4..1.6x as strong and 0..3x the rotor inertia,
+    // at 3..7 ms of sensor delay. (2.5x as strong with no rotor inertia, which is roughly the
+    // segway-math branch's motor, still limit-cycles; the first balancing test ruled it out.)
+    let mut failures = vec![];
+    for delay_ms in [3, 5, 7] {
+        for torque in [0.4, 0.6, 1.0, 1.6] {
+            for inertia in [0.0, 1.0, 3.0] {
+                let mut sc = Scenario::new(4.0, 6.0);
+                sc.delay_ms = delay_ms;
+                sc.plant = config::ROBOT.motors_scaled(torque, inertia);
+                let case = format!("{delay_ms} ms delay, motor torque x{torque}, rotor inertia x{inertia}");
+                match late(&simulate(sc), 3.0, 6.0) {
+                    Some((pitch, x, volts)) if pitch < 2.5 && x < 0.05 && volts < 4.0 => {}
+                    other => failures.push(format!("{case}: {other:?}")),
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn pitch_estimate_ignores_motor_errors() {
+    // What went wrong on the robot: with motors weaker than modelled, the estimated pitch ran
+    // 15° away from the real one within 0.1 s and the robot fell over
+    for torque in [0.3, 0.5, 2.0, 3.0] {
+        let mut sc = Scenario::new(4.0, 3.0);
+        sc.plant = config::ROBOT.motors_scaled(torque, 1.0);
+        let trace = simulate(sc);
+        let worst = max_abs(trace.iter().map(|s| s.est_pitch as f64 - s.pitch));
+        println!("motor torque x{torque}: worst pitch estimate error {worst:.2} deg");
+        assert!(trace.last().unwrap().t > 2.9, "fell over");
+        assert!(worst < 2.0, "{worst}");
+    }
 }
 
 #[test]
@@ -471,7 +533,7 @@ fn robust_to_model_errors() {
         let trace = simulate(sc);
         summary(&format!("plant mass x{mass}, length x{length}"), &trace);
         assert!(trace.last().unwrap().t > 5.9, "fell over");
-        assert!(max_abs(after(&trace, 3.0).map(|s| s.pitch)) < 1.0);
+        assert!(max_abs(after(&trace, 3.0).map(|s| s.pitch)) < 1.5);
     }
 }
 

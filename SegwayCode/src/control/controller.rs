@@ -25,13 +25,11 @@ use super::model::{Model, NU, NX};
 /// Sensor readings for one control tick. Angles in rad, rates in rad/s.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Measurements {
-    /// Complementary-filter pitch (used to start the filter).
+    /// Complementary-filter pitch (gyro + accelerometer).
     pub pitch: f32,
     /// Gyro, bias removed.
     pub pitch_rate: f32,
     pub yaw_rate: f32,
-    /// Pitch from the accelerometer's gravity direction alone.
-    pub accel_pitch: f32,
     /// A new valid ToF wall distance from the axle (m) and its standard deviation (m).
     pub wall: Option<(f32, f32)>,
 }
@@ -122,9 +120,9 @@ pub struct Lqr {
 }
 
 impl Lqr {
-    pub fn new(model: &Model, noise: Noise, imu_height: f64, tof_facing: f32, limits: Limits) -> Self {
+    pub fn new(model: &Model, noise: Noise, tof_facing: f32, limits: Limits) -> Self {
         Self {
-            kalman: Kalman::new(model, noise, imu_height, tof_facing),
+            kalman: Kalman::new(model, noise, tof_facing),
             gains: Gains::NONE,
             limits,
             dt: model.dt as f32,
@@ -184,7 +182,7 @@ impl Controller for Lqr {
         }
         let m = &input.meas;
         self.kalman.update_pitch_rate(m.pitch_rate);
-        self.kalman.update_accel_pitch(m.accel_pitch - input.trim, self.history[delay]);
+        self.kalman.update_pitch(m.pitch - input.trim);
         self.kalman.update_yaw_rate(m.yaw_rate);
         if let Some((distance, sigma)) = m.wall {
             self.last_tof = Some(self.kalman.update_wall(distance, sigma));

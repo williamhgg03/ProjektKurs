@@ -107,11 +107,20 @@ pub const ROBOT: Params = Params {
     body_ixx: box_inertia(BODY_MASS_KG, BODY_WIDTH_M, BODY_HEIGHT_M),
     wheel_spin_inertia: disc_inertia(WHEEL_MASS_KG, WHEEL_DIAMETER_M / 2.0, WHEEL_WIDTH_M).0,
     wheel_yaw_inertia: disc_inertia(WHEEL_MASS_KG, WHEEL_DIAMETER_M / 2.0, WHEEL_WIDTH_M).1,
-    // Geared DC motors, at the wheel
+    // Joy-it COM-MOTOR03: N20-size metal gear motor, 6 V, 300 rpm (~160 mA), at the wheel.
+    // 300 rpm at 6 V gives Ke ≈ 6 V / 31.4 rad/s ≈ 0.19, and Kt = Ke in SI units.
     ke: 0.191,
     kt: 0.191,
-    rm: 4.4,
+    // !!! MEASURE: winding resistance (multimeter across the motor, turn the shaft a little
+    // between readings and take the lowest), or 9 V / stall current. Motors like this stall at
+    // about 0.5-0.6 A at 6 V, so ~10 Ω. The branch's 4.4 Ω made the motors ~3x too strong
+    rm: 10.0,
+    // !!! ESTIMATE: a ~100:1 spur gearbox
+    gear_efficiency: 0.8,
     bf: 0.001,
+    // !!! ESTIMATE: N20 rotor ~5e-9 kg m² × (~100:1)². Of the order of the whole robot's
+    // inertia at the wheel (~1.2e-4 per wheel), so it slows the motors' response noticeably
+    rotor_inertia: 5e-5,
     g: 9.81,
 };
 
@@ -119,10 +128,6 @@ pub const ROBOT: Params = Params {
 pub const WHEEL_RADIUS_M: f32 = (WHEEL_DIAMETER_M / 2.0) as f32;
 /// TB6612 motor supply: duty = volts / supply.
 pub const MOTOR_SUPPLY_V: f32 = 9.0;
-/// !!! PLACEHOLDER, measure it: MPU-6050 above the wheel axle. The Kalman filter uses it to
-/// tell the robot's acceleration apart from tilt in the accelerometer.
-pub const IMU_HEIGHT_M: f64 = 0.05;
-
 // ---------------------------------------------------------------------------------------------
 // LQR + Kalman filter (control/controller.rs). The LQR weights (lqr::Tuning) come from the
 // server; lqr::Tuning::DEFAULT is used until then and for invalid values.
@@ -140,23 +145,20 @@ pub const CONTROL_LIMITS: Limits = Limits {
 };
 
 /// Kalman filter noise: process as densities, measurements as standard deviations.
-///
-/// The gyro and accelerometer values are far above the sensors' real noise on purpose: the
-/// filter leans on the model (it knows the voltages) and uses the delayed IMU readings as a
-/// slower correction. Trusting the IMU more makes it limit-cycle when the real delay or the
-/// motor gain is off. host_tests/controller.rs (robust_to_delay_and_model_errors) checks this
-/// setting across 1..9 ms of delay, ±20 % model error and -25..+15 % motor gain; values around
-/// gyro 0.3..0.5 and accel 0.2..0.5 all pass, lower ones don't.
+/// (Tuned in host_tests/controller.rs, see robust_to_motor_errors.)
 pub const KF_NOISE: Noise = Noise {
-    // Unmodelled accelerations (friction, deadband, bumps), rad/s per sqrt(s)
-    wheel_rate: 3.0,
+    // Motor model error as a voltage per wheel: V + fraction of the applied voltage
+    motor_volts: 2.0,
+    motor_gain: 3.0,
+    // Other unmodelled accelerations (floor, bumps), rad/s per sqrt(s)
+    wheel_rate: 1.0,
     pitch_rate: 1.0,
     // The wall barely moves, m per sqrt(s)
     wall: 0.001,
-    // rad/s (23 deg/s)
-    gyro: 0.4,
-    // rad (17 deg)
-    accel_pitch: 0.3,
+    // rad/s
+    gyro: 0.02,
+    // Complementary-filter pitch, rad
+    pitch: 0.02,
     // 1 deg/s
     yaw_rate: 0.0175,
     tof_min: 0.003,
