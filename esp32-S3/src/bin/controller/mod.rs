@@ -23,20 +23,22 @@ pub enum Direction {
 impl Direction {
     pub const ALL: [Direction; 4] = [Self::Up, Self::Down, Self::Left, Self::Right];
 
-    /// Body of `POST /api/segway/drive` while this button is held. Same values
-    /// as the web page's defaults: lean 3 degrees, turn 0.1.
+    /// Body of `POST /api/segway/drive` while this button is held. Matches what
+    /// segway.html sends for the same arrow at its default sliders: speed
+    /// 0.15 m/s (+ forward), yaw rate 45 deg/s (+ left).
     pub fn drive_body(self) -> &'static str {
         match self {
-            Self::Up => r#"{"lean_deg":3,"turn":0}"#,
-            Self::Down => r#"{"lean_deg":-3,"turn":0}"#,
-            Self::Left => r#"{"lean_deg":0,"turn":0.1}"#,
-            Self::Right => r#"{"lean_deg":0,"turn":-0.1}"#,
+            Self::Up => r#"{"speed_mps":0.15,"yaw_rate_dps":0}"#,
+            Self::Down => r#"{"speed_mps":-0.15,"yaw_rate_dps":0}"#,
+            Self::Left => r#"{"speed_mps":0,"yaw_rate_dps":45}"#,
+            Self::Right => r#"{"speed_mps":0,"yaw_rate_dps":-45}"#,
         }
     }
 }
 
-/// Body of `POST /api/segway/drive` when no button is held.
-pub const STOP_BODY: &str = r#"{"lean_deg":0,"turn":0}"#;
+/// Body of `POST /api/segway/drive` when no button is held, same as the web
+/// page sends on release.
+pub const STOP_BODY: &str = r#"{"speed_mps":0,"yaw_rate_dps":0}"#;
 
 /// Which button a touch at (x, y) lands on. The screen is split into four
 /// wedges by its diagonals, with a dead zone in the middle.
