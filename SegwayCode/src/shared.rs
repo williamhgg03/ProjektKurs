@@ -2,6 +2,7 @@
 //
 //   core 0 (networking)                         core 1 (control)
 //   setpoints::run  --SHARED.commands------->   reads the latest Command every tick
+//   setpoints::run  --SHARED.lqr------------>   LQR gains, designed on core 0 from the tuning
 //   any HTTP success --SHARED.link---------->   decides if the commands are still fresh
 //   telemetry::run  <--SHARED.status---------   once-per-second summary (for logging on core 0)
 //   telemetry::run  <--mpsc::sync_channel----   Telemetry samples (created in main.rs)
@@ -13,10 +14,13 @@ use std::sync::{Mutex, PoisonError, TryLockError};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::control::lqr::{Gains, Tuning};
+use crate::control::wall::WallResult;
 use crate::rtos;
 
 pub static SHARED: Shared = Shared {
     commands: Mailbox::new(Command::OFF),
+    lqr: Mailbox::new(Gains::NONE),
     status: Mailbox::new(Status::BOOT),
     link: Link::new(),
 };
@@ -24,6 +28,10 @@ pub static SHARED: Shared = Shared {
 pub struct Shared {
     /// Written by core 0 when the server sends a new command, read by core 1 every tick.
     pub commands: Mailbox<Command>,
+    /// LQR gains for the current tuning. Written by core 0 at boot and whenever the server's
+    /// tuning changes (the Riccati solver takes milliseconds of f64 math, too slow for the
+    /// control tick), read by core 1 every tick.
+    pub lqr: Mailbox<Gains>,
     /// Written by core 1 about once per second and on mode changes, read by core 0.
     pub status: Mailbox<Status>,
     /// Core 0 marks every successful exchange with the server.
@@ -34,19 +42,6 @@ pub struct Shared {
 // Messages
 // ---------------------------------------------------------------------------------------------
 
-/// PID gains. They act on radians: kp is duty per rad, ki duty per rad*s, kd duty per rad/s.
-/// (1 degree = 0.01745 rad, so kp = 6 means 10% duty at about 1 degree of error.)
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Gains {
-    #[serde(deserialize_with = "f32_via_f64")]
-    pub kp: f32,
-    #[serde(deserialize_with = "f32_via_f64")]
-    pub ki: f32,
-    #[serde(deserialize_with = "f32_via_f64")]
-    pub kd: f32,
-}
-
 /// What the server wants the robot to do. Body of `GET /device/segway`.
 /// Missing fields default to zero/false, so the server can grow this one field at a time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -56,17 +51,18 @@ pub struct Command {
     pub version: u64,
     /// Motors may run. Turning this off always stops them (the robot will fall).
     pub enabled: bool,
-    /// Balance point offset (center of mass not above the axle, IMU not level). Kept when the
-    /// link to the server is lost.
+    /// Pitch that counts as upright (center of mass not above the axle, IMU not level). Kept
+    /// when the link to the server is lost.
     #[serde(deserialize_with = "f32_via_f64")]
     pub trim_deg: f32,
-    /// Lean on top of the trim to drive forward (+) or backward (-). Zeroed when the link is lost.
+    /// Driving: forward speed (+) or backward (-). Zeroed when the link is lost.
     #[serde(deserialize_with = "f32_via_f64")]
-    pub lean_deg: f32,
-    /// Differential duty, positive turns left. Zeroed when the link is lost.
+    pub speed_mps: f32,
+    /// Driving: turn rate, positive turns left. Zeroed when the link is lost.
     #[serde(deserialize_with = "f32_via_f64")]
-    pub turn: f32,
-    pub gains: Gains,
+    pub yaw_rate_dps: f32,
+    /// LQR weights, the gains are designed from them on core 0.
+    pub lqr: Tuning,
 }
 
 impl Command {
@@ -74,13 +70,9 @@ impl Command {
         version: 0,
         enabled: false,
         trim_deg: 0.0,
-        lean_deg: 0.0,
-        turn: 0.0,
-        gains: Gains {
-            kp: 0.0,
-            ki: 0.0,
-            kd: 0.0,
-        },
+        speed_mps: 0.0,
+        yaw_rate_dps: 0.0,
+        lqr: Tuning::DEFAULT,
     };
 }
 
@@ -111,7 +103,7 @@ pub struct Telemetry {
     pub pitch_deg: f32,
     pub pitch_rate_dps: f32,
     pub yaw_rate_dps: f32,
-    /// trim + lean that the controller was aiming for.
+    /// The trim: the pitch that counts as upright.
     pub target_deg: f32,
     /// Duty actually sent to the motors, -1..1.
     pub u_left: f32,
@@ -127,6 +119,35 @@ pub struct Telemetry {
     pub dropped: u16,
     /// Whether the commands were fresh (see LINK_TIMEOUT_MS).
     pub link_ok: bool,
+
+    // Latest ToF wall measurement (control/wall.rs). Repeats until the next one arrives
+    // (~40 Hz vs 50 Hz telemetry): a new one has a new `tof_t_us`.
+    /// Middle of the measurement window, microseconds since boot. 0 = none yet.
+    pub tof_t_us: i64,
+    /// Raw range of the target used (or the nearest one if none qualified).
+    pub tof_range_mm: Option<i16>,
+    /// ST range status of that target, 0 = valid, 255 = none.
+    pub tof_status: u8,
+    pub tof_sigma_mm: f32,
+    pub tof_signal_mcps: f32,
+    /// Mean pitch during the measurement, used for the correction.
+    pub tof_pitch_deg: f32,
+    /// Horizontal distance from the wheel axle to the wall. None (null) when rejected.
+    pub tof_x_m: Option<f32>,
+    /// "valid" or why the measurement was rejected.
+    pub tof_result: WallResult,
+
+    // The controller's Kalman filter and reference (null while not balancing).
+    /// Axle position since balancing started, m.
+    pub kf_x_m: Option<f32>,
+    pub kf_v_mps: Option<f32>,
+    /// Pitch relative to the trim.
+    pub kf_pitch_deg: Option<f32>,
+    /// Wall position along the ToF axis in the same frame as kf_x_m, once the ToF pinned it.
+    pub kf_wall_m: Option<f32>,
+    /// Where the driving command wants the robot.
+    pub ref_x_m: Option<f32>,
+    pub ref_v_mps: Option<f32>,
 }
 
 /// Control loop health, logged by core 0 so the control thread never waits on the console.
@@ -143,6 +164,11 @@ pub struct Status {
     pub imu_errors: u32,
     pub telemetry_dropped: u32,
     pub link_ok: bool,
+    /// ToF sensor running, measurements per second and the share accepted as wall distance,
+    /// during the last period.
+    pub tof_up: bool,
+    pub tof_hz: f32,
+    pub tof_valid_pct: u8,
 }
 
 impl Status {
@@ -155,12 +181,15 @@ impl Status {
         imu_errors: 0,
         telemetry_dropped: 0,
         link_ok: false,
+        tof_up: false,
+        tof_hz: 0.0,
+        tof_valid_pct: 0,
     };
 }
 
 /// serde_json's own f32 parsing crashes the Xtensa LLVM backend of the esp toolchain
 /// (rustc 1.97: "Cannot select: XtensaISD::PCREL_WRAPPER"), so floats are parsed as f64.
-fn f32_via_f64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+pub(crate) fn f32_via_f64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
     f64::deserialize(deserializer).map(|v| v as f32)
 }
 

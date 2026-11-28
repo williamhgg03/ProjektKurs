@@ -3,10 +3,13 @@
 // The two cores have separate jobs:
 //
 //   core 0  networking, best effort   WiFi + lwIP (ESP-IDF), comm::setpoints (this main thread,
-//                                     long-polls the server), comm::telemetry ("net-tx" thread,
-//                                     uploads samples and logs the control status)
-//   core 1  control, hard real time   control ("control" thread, alone on the core): MPU-6050 ->
-//                                     estimator -> controller -> TB6612, at the IMU's 200 Hz
+//                                     long-polls the server and designs the LQR gains),
+//                                     comm::telemetry ("net-tx" thread, uploads samples and
+//                                     logs the control status)
+//   core 1  control, hard real time   control ("control" thread): MPU-6050 -> Kalman filter
+//                                     -> LQR -> TB6612, at the IMU's 200 Hz. Below it the
+//                                     "tof" thread reads the VL53L4CX; the control thread turns
+//                                     its ranges into a wall distance (control::wall)
 //
 // They only talk through shared.rs (latest-value mailboxes, an atomic heartbeat) and one
 // telemetry channel, all non-blocking on the control side. sdkconfig.defaults keeps the ESP-IDF
@@ -26,6 +29,10 @@ use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::wifi::{BlockingWifi, EspWifi};
 
 use crate::control::ControlHw;
+use crate::control::lqr::Tuning;
+use crate::control::model::Model;
+use crate::control::tof::TofHw;
+use crate::shared::SHARED;
 
 fn main() -> anyhow::Result<()> {
     // Required patching for esp-idf runtime
@@ -64,6 +71,14 @@ fn main() -> anyhow::Result<()> {
         right_in2: pins.gpio10.into(),  // TB6612 BIN2 (D7)  
         motor_stby: pins.gpio6.into(), // TB6612 STBY (D3)  
     };
+    // VL53L4CX ToF, on its own I2C bus. !!! PLACEHOLDERS, set them to the actual wiring
+    let tof_hw = TofHw {
+        i2c: peripherals.i2c1,
+        sda: pins.gpio11.into(),   // VL53L4CX SDA   (A4)
+        scl: pins.gpio12.into(),   // VL53L4CX SCL   (A5)
+        int: pins.gpio5.into(),    // VL53L4CX GPIO1 (D2)
+        xshut: pins.gpio17.into(), // VL53L4CX XSHUT (D8)
+    };
     // ============================================================================================
 
     // Everything that can fail on bad configuration happens before the control thread starts,
@@ -76,9 +91,18 @@ fn main() -> anyhow::Result<()> {
 
     let (telemetry_tx, telemetry_rx) = mpsc::sync_channel(config::TELEMETRY_CHANNEL_CAP);
 
-    // Core 1. Calibrates the gyro while core 0 connects to WiFi
-    control::spawn(control_hw, telemetry_tx)?;
+    // The robot model and the LQR gains for the default tuning, before anything can move. The
+    // server's tuning replaces them once it is connected (comm::setpoints)
+    let model = Model::new(&config::ROBOT, config::NOMINAL_DT as f64)
+        .ok_or_else(|| anyhow::anyhow!("robot model: singular mass matrix, check config::ROBOT"))?;
+    let gains = comm::setpoints::design_gains(&model, &Tuning::DEFAULT)?;
+    SHARED.lqr.publish(gains);
+
+    // Core 1. The ToF thread first, so every fallible step happens before the motor thread
+    // exists. The control thread calibrates the gyro while core 0 connects to WiFi
+    control::tof::spawn(tof_hw)?;
+    control::spawn(control_hw, telemetry_tx, model)?;
     // Core 0
     comm::telemetry::spawn(telemetry_rx)?;
-    comm::setpoints::run(wifi)
+    comm::setpoints::run(wifi, model)
 }

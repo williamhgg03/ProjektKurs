@@ -6,8 +6,10 @@
 // Web page:
 //   GET  /segway                   control and telemetry page
 //   GET  /api/segway               current Command
-//   PUT  /api/segway               partial update: enabled, trim_deg, kp, ki, kd
-//   POST /api/segway/drive         {lean_deg, turn}, repeat while driving (dead-man, DRIVE_TIMEOUT)
+//   PUT  /api/segway               partial update: enabled, trim_deg, max_position_m, max_pitch_deg,
+//                                  max_speed_mps, max_pitch_rate_dps, max_volts (LQR tuning)
+//   POST /api/segway/drive         {speed_mps, yaw_rate_dps}, repeat while driving (dead-man,
+//                                  DRIVE_TIMEOUT)
 //   POST /api/segway/stop          emergency stop: disable the motors
 //   GET  /api/segway/telemetry     ?since=&limit= -> {total, age_ms, samples}
 //   GET  /api/segway/telemetry.csv the full CSV log
@@ -56,7 +58,7 @@ pub struct SegwayState {
 impl SegwayState {
     pub fn new(settings_path: PathBuf, telemetry: TelemetryLog) -> Self {
         let settings = segway::load_settings(&settings_path).unwrap_or_else(|e| {
-            tracing::warn!("reading {} failed, starting with zero gains: {e}", settings_path.display());
+            tracing::warn!("reading {} failed, starting with the default tuning: {e}", settings_path.display());
             Settings::default()
         });
         tracing::info!(?settings, "Segway settings loaded, robot starts disabled");
@@ -108,7 +110,7 @@ pub fn router(state: SegwayState) -> Router {
         .with_state(state)
 }
 
-/// Background task: zero lean/turn when the web page stops repeating its drive command.
+/// Background task: zero speed/turn when the web page stops repeating its drive command.
 pub fn spawn_drive_deadman(state: SegwayState) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -139,7 +141,7 @@ async fn put_command(State(state): State<SegwayState>, Json(body): Json<CommandU
         tracing::info!(enabled = after.enabled, "Segway motors {}", if after.enabled { "enabled" } else { "disabled" });
     }
     if after.settings() != before.settings() {
-        tracing::info!(trim_deg = after.trim_deg, gains = ?after.gains, "Segway settings changed");
+        tracing::info!(trim_deg = after.trim_deg, lqr = ?after.lqr, "Segway settings changed");
         state.save_settings(after.settings());
     }
     Ok(result)

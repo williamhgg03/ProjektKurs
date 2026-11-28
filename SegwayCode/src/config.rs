@@ -5,6 +5,10 @@
 
 use std::time::Duration;
 
+use crate::control::controller::Limits;
+use crate::control::kalman::Noise;
+use crate::control::model::{Params, box_inertia, disc_inertia};
+
 // ---------------------------------------------------------------------------------------------
 // Control loop timing
 // ---------------------------------------------------------------------------------------------
@@ -28,8 +32,9 @@ pub const MAX_IMU_ERRORS: u32 = 20;
 
 /// MPU-6050 maximum I2C clock.
 pub const I2C_BAUDRATE_HZ: u32 = 400_000;
-/// DLPF_CFG register value. 3 = 44 Hz bandwidth, about 4.9 ms delay (what the IMU tests used).
-/// 2 = 94 Hz / 3 ms is worth trying once it balances, less delay helps the D term.
+/// DLPF_CFG register value. 3 = 44 Hz bandwidth, about 4.9 ms delay. The controller predicts
+/// over this delay (CONTROL_LIMITS.sensor_delay = 1 sample); host_tests show that setting holds
+/// for 1..7 ms. For DLPF_CFG 0/1 (<= 2 ms) use sensor_delay 0 instead.
 pub const MPU_DLPF_CFG: u8 = 3;
 
 /// How the board is mounted: which sensor axis points forward, left and up on the robot.
@@ -45,7 +50,7 @@ pub const IMU_UP: Axis = Axis::PosZ;
 /// about +90 deg when the robot is upright; this brings upright back to 0. If it reads -90 deg
 /// upright instead, use +90. Small leftovers (the robot isn't balanced on center) belong in the
 /// target angle on the web page, not here.
-pub const PITCH_OFFSET_DEG: f32 = -101.0;
+pub const PITCH_OFFSET_DEG: f32 = 100.0;
 
 /// Complementary filter time constant. Below this the accelerometer wins, above it the gyro.
 pub const COMP_FILTER_TAU_S: f32 = 0.5;
@@ -63,21 +68,101 @@ pub const CAL_MAX_STD_DPS: f32 = 1.0;
 pub const ENGAGE_DEG: f32 = 5.0;
 /// Past this the robot has fallen: motors off until it is lifted back into the engage window.
 pub const FALL_DEG: f32 = 45.0;
-/// No successful exchange with the server for this long -> lean/turn commands are zeroed.
-/// The robot keeps balancing, cutting the motors would make it fall over.
+/// No successful exchange with the server for this long -> speed/turn commands are zeroed.
+/// The robot keeps balancing (and holds its position), cutting the motors would make it fall.
 pub const LINK_TIMEOUT_MS: u32 = 1000;
-/// Clamp on commanded lean (motion) and trim from the server.
-pub const MAX_LEAN_DEG: f32 = 10.0;
+/// Clamps on the driving command and the trim from the server.
+pub const MAX_SPEED_MPS: f32 = 0.3;
+pub const MAX_YAW_RATE_DPS: f32 = 90.0;
 pub const MAX_TRIM_DEG: f32 = 10.0;
-/// Clamp on the commanded turn, as a fraction of full duty added/subtracted per wheel.
-pub const MAX_TURN: f32 = 0.3;
 
 // ---------------------------------------------------------------------------------------------
-// Controller (PID). Gains come from the server, see shared::Gains.
+// Robot model (control/model.rs), from the segway-math branch with its unit mistakes fixed.
 // ---------------------------------------------------------------------------------------------
 
-/// Limit on the integral term's contribution to the duty (anti-windup).
-pub const PID_I_LIMIT: f32 = 0.5;
+const TOTAL_MASS_KG: f64 = 0.4651;
+/// One wheel.
+const WHEEL_MASS_KG: f64 = 0.028;
+const BODY_MASS_KG: f64 = TOTAL_MASS_KG - 2.0 * WHEEL_MASS_KG;
+const WHEEL_DIAMETER_M: f64 = 0.045_65;
+const WHEEL_WIDTH_M: f64 = 0.0175;
+/// !!! VERIFY: distance between the wheel centres. The branch measured 101 mm across the
+/// wheels; centre to centre that is 101 mm minus one wheel width.
+const WHEEL_TRACK_M: f64 = 0.094 - WHEEL_WIDTH_M;
+/// Wheel axle to the body's centre of mass.
+const COM_HEIGHT_M: f64 = 0.0594;
+/// Body as a box: depth (x), width (y), height (z).
+const BODY_DEPTH_M: f64 = 0.026;
+const BODY_WIDTH_M: f64 = 0.101 - WHEEL_WIDTH_M;
+const BODY_HEIGHT_M: f64 = 0.155 + 0.015;
+
+pub const ROBOT: Params = Params {
+    body_mass: BODY_MASS_KG,
+    wheel_mass: WHEEL_MASS_KG,
+    com_height: COM_HEIGHT_M,
+    wheel_radius: WHEEL_DIAMETER_M / 2.0,
+    track: WHEEL_TRACK_M,
+    body_iyy: box_inertia(BODY_MASS_KG, BODY_DEPTH_M, BODY_HEIGHT_M),
+    body_izz: box_inertia(BODY_MASS_KG, BODY_DEPTH_M, BODY_WIDTH_M),
+    body_ixx: box_inertia(BODY_MASS_KG, BODY_WIDTH_M, BODY_HEIGHT_M),
+    wheel_spin_inertia: disc_inertia(WHEEL_MASS_KG, WHEEL_DIAMETER_M / 2.0, WHEEL_WIDTH_M).0,
+    wheel_yaw_inertia: disc_inertia(WHEEL_MASS_KG, WHEEL_DIAMETER_M / 2.0, WHEEL_WIDTH_M).1,
+    // Joy-it COM-MOTOR03: N20-size metal gear motor, 6 V, 300 rpm (~160 mA), at the wheel.
+    // 300 rpm at 6 V gives Ke ≈ 6 V / 31.4 rad/s ≈ 0.19, and Kt = Ke in SI units.
+    ke: 0.191,
+    kt: 0.191,
+    // !!! MEASURE: winding resistance (multimeter across the motor, turn the shaft a little
+    // between readings and take the lowest), or 9 V / stall current. Motors like this stall at
+    // about 0.5-0.6 A at 6 V, so ~10 Ω. The branch's 4.4 Ω made the motors ~3x too strong
+    rm: 10.0,
+    // !!! ESTIMATE: a ~100:1 spur gearbox
+    gear_efficiency: 0.8,
+    bf: 0.001,
+    // !!! ESTIMATE: N20 rotor ~5e-9 kg m² × (~100:1)². Of the order of the whole robot's
+    // inertia at the wheel (~1.2e-4 per wheel), so it slows the motors' response noticeably
+    rotor_inertia: 5e-5,
+    g: 9.81,
+};
+
+/// Wheel radius = axle height, also used by the ToF geometry.
+pub const WHEEL_RADIUS_M: f32 = (WHEEL_DIAMETER_M / 2.0) as f32;
+/// TB6612 motor supply: duty = volts / supply.
+pub const MOTOR_SUPPLY_V: f32 = 9.0;
+// ---------------------------------------------------------------------------------------------
+// LQR + Kalman filter (control/controller.rs). The LQR weights (lqr::Tuning) come from the
+// server; lqr::Tuning::DEFAULT is used until then and for invalid values.
+// ---------------------------------------------------------------------------------------------
+
+pub const CONTROL_LIMITS: Limits = Limits {
+    max_volts: MOTOR_SUPPLY_V,
+    // Speed and yaw rate references ramp at most this fast (m/s², rad/s²)
+    ref_accel: 0.5,
+    ref_yaw_accel: 6.0,
+    // The position reference stays within this of the estimate (anti-windup)
+    max_ref_lead: 0.15,
+    // The MPU-6050's low-pass filter (MPU_DLPF_CFG 3: ~4.9 ms) makes readings one sample old
+    sensor_delay: 1,
+};
+
+/// Kalman filter noise: process as densities, measurements as standard deviations.
+/// (Tuned in host_tests/controller.rs, see robust_to_motor_errors.)
+pub const KF_NOISE: Noise = Noise {
+    // Motor model error as a voltage per wheel: V + fraction of the applied voltage
+    motor_volts: 2.0,
+    motor_gain: 3.0,
+    // Other unmodelled accelerations (floor, bumps), rad/s per sqrt(s)
+    wheel_rate: 1.0,
+    pitch_rate: 1.0,
+    // The wall barely moves, m per sqrt(s)
+    wall: 0.001,
+    // rad/s
+    gyro: 0.02,
+    // Complementary-filter pitch, rad
+    pitch: 0.02,
+    // 1 deg/s
+    yaw_rate: 0.0175,
+    tof_min: 0.003,
+};
 
 // ---------------------------------------------------------------------------------------------
 // Motors (TB6612FNG). Left motor = channel A, right motor = channel B.
@@ -93,12 +178,58 @@ pub const MOTOR_RIGHT_INVERT: bool = false;
 pub const MOTOR_DEADBAND: f32 = 0.0;
 
 // ---------------------------------------------------------------------------------------------
+// Wall distance (VL53L4CX ToF looking along x). See control/wall.rs for the geometry.
+// ---------------------------------------------------------------------------------------------
+
+/// Sensor above the floor with the robot upright. (The robot pitches around the wheel axle,
+/// WHEEL_RADIUS_M above the floor.)
+pub const TOF_HEIGHT_M: f32 = 0.17;
+/// Sensor forward of the axle with the robot upright (negative = behind it).
+pub const TOF_X_OFFSET_M: f32 = 0.0;
+/// true: the sensor looks forward (+x, the direction a forward lean drives). false: backward.
+pub const TOF_FACING_FORWARD: bool = true;
+/// Half of the VL53L4CX's 18 deg field of view.
+pub const TOF_HALF_FOV_DEG: f32 = 9.0;
+
+/// Time per measurement. ST allows about 8..200 ms; longer is less noisy. 20 ms gives about
+/// 40 Hz (plus the readout time between measurements).
+pub const TOF_TIMING_BUDGET_US: u32 = 20_000;
+pub const TOF_I2C_BAUDRATE_HZ: u32 = 400_000;
+
+/// Rejection limits. A target closer than (1 - margin) x the range where the floor enters
+/// the cone is a wall.
+pub const TOF_FLOOR_MARGIN: f32 = 0.1;
+pub const TOF_MAX_SIGMA_MM: f32 = 15.0;
+pub const TOF_MIN_SIGNAL_MCPS: f32 = 0.5;
+/// Leaning further than this: no measurement.
+pub const TOF_MAX_PITCH_DEG: f32 = 20.0;
+/// Pitch changing more than this during one measurement: the beam swept, no measurement.
+pub const TOF_MAX_PITCH_SPREAD_DEG: f32 = 2.0;
+/// A jump bigger than speed * dt + margin waits for the next measurement to confirm it.
+pub const TOF_MAX_SPEED_MPS: f32 = 1.5;
+pub const TOF_JUMP_MARGIN_M: f32 = 0.05;
+/// No new measurement for this long while the sensor should be running -> stale.
+pub const TOF_STALE_MS: u32 = 200;
+
+/// IMU samples of pitch kept for matching ToF measurement windows: 64 at 200 Hz = 320 ms.
+pub const PITCH_HISTORY: usize = 64;
+const _: () = assert!(
+    (TOF_TIMING_BUDGET_US as f32) * LOOP_HZ / 1e6 < PITCH_HISTORY as f32,
+    "PITCH_HISTORY must cover a whole ToF measurement"
+);
+
+// ---------------------------------------------------------------------------------------------
 // Threads
 // ---------------------------------------------------------------------------------------------
 
 /// Above everything else that could end up on core 1 (FreeRTOS max is 24).
 pub const CONTROL_PRIORITY: u8 = 20;
-pub const CONTROL_STACK: usize = 8192;
+/// The control loop holds the Kalman filter's matrices and their temporaries.
+pub const CONTROL_STACK: usize = 16384;
+/// ToF readout thread, also on core 1 but below the control loop, which preempts it on every
+/// IMU sample. ST's histogram processing needs a large stack (high-water mark is logged).
+pub const TOF_PRIORITY: u8 = 10;
+pub const TOF_STACK: usize = 16384;
 pub const NET_TX_PRIORITY: u8 = 5;
 pub const NET_TX_STACK: usize = 8192;
 

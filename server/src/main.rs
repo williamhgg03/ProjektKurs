@@ -26,7 +26,7 @@ async fn main() {
 
     let state = Arc::new(watch::Sender::new(LedState::default()));
 
-    // Segway: tuning (trim, gains) survives restarts in a JSON file, telemetry goes to a CSV
+    // Segway: tuning (trim, LQR weights) survives restarts in a JSON file, telemetry goes to a CSV
     let settings_path = env_path("SEGWAY_SETTINGS", "segway_settings.json");
     let csv_path = env_path("SEGWAY_LOG", "segway_telemetry.csv");
     let telemetry = TelemetryLog::with_csv(&csv_path).unwrap_or_else(|e| {

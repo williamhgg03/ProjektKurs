@@ -104,24 +104,26 @@
           <span></span><button data-dir="back" title="Back (S / ↓)">▼</button><span></span>
         </div>
         <div class="sliders">
-          <label>Lean <input id="leanMax" type="range" min="0.5" max="10" step="0.5" value="3"><output id="leanOut"></output></label>
-          <label>Turn <input id="turnMax" type="range" min="0.02" max="0.3" step="0.02" value="0.1"><output id="turnOut"></output></label>
+          <label>Speed <input id="speedMax" type="range" min="0.05" max="0.3" step="0.05" value="0.15"><output id="speedOut"></output></label>
+          <label>Turn <input id="turnMax" type="range" min="10" max="90" step="10" value="45"><output id="turnOut"></output></label>
         </div>
       </div>
-      <div class="note">Hold a button or WASD / arrow keys. Driving stops 1 s after the page stops sending.</div>
+      <div class="note">Hold a button or WASD / arrow keys. The robot drives at that speed / turn rate and holds its position when released (the ToF keeps it there). Driving stops 1 s after the page stops sending.</div>
     </section>
 
     <section>
       <h2>Tuning</h2>
       <form id="tune" class="tune">
         <span>Target angle (°)</span><input id="trim_deg" type="number" step="0.1" min="-10" max="10">
-        <span>Kp</span><input id="kp" type="number" step="any" min="0">
-        <span>Ki</span><input id="ki" type="number" step="any" min="0">
-        <span>Kd</span><input id="kd" type="number" step="any" min="0">
+        <span>Max position error (m)</span><input id="max_position_m" type="number" step="any" min="0.005" max="10">
+        <span>Max pitch (°)</span><input id="max_pitch_deg" type="number" step="any" min="0.5" max="45">
+        <span>Max speed error (m/s)</span><input id="max_speed_mps" type="number" step="any" min="0.01" max="5">
+        <span>Max pitch rate (°/s)</span><input id="max_pitch_rate_dps" type="number" step="any" min="1" max="2000">
+        <span>Max motor voltage (V)</span><input id="max_volts" type="number" step="any" min="0.1" max="9">
         <span></span><button class="primary" type="submit">Apply</button>
       </form>
       <div id="active" class="note"></div>
-      <div class="note">Target angle: the pitch it balances at, to make up for weight that isn't centered over the axle (+ leans forward, ±10° max). Gains act on radians: Kp = 6 gives 10% duty at about 1° of error. All saved on the server.</div>
+      <div class="note">Target angle: the pitch that counts as upright, to make up for weight that isn't centered over the axle (+ leans forward, ±10° max). The other five are LQR weights (Bryson's rule): the largest deviation you accept in each. Smaller means the controller fights that one harder, e.g. a smaller position error holds its spot more stiffly, a smaller voltage makes it gentler. The robot designs new gains on every change (logged on its console). All saved on the server.</div>
     </section>
   </div>
 
@@ -141,6 +143,10 @@
       <div class="tile" title="Control loop rate measured on the robot (same as the IMU sample rate)"><div class="label">Control rate</div><div class="value"><span id="crate">–</span><span class="unit">Hz</span></div></div>
       <div class="tile" title="Telemetry samples per second arriving at this page"><div class="label">Telemetry rate</div><div class="value"><span id="trate">–</span><span class="unit">Hz</span></div></div>
       <div class="tile"><div class="label">Server link</div><div class="value" id="link">–</div></div>
+      <div class="tile" title="Horizontal distance from the wheel axle to the wall, ToF corrected for pitch"><div class="label">Wall distance</div><div class="value"><span id="wall">–</span><span class="unit">m</span></div></div>
+      <div class="tile" title="valid, or why the last ToF measurement was rejected"><div class="label">ToF</div><div class="value" id="tof">–</div></div>
+      <div class="tile" title="Kalman filter estimate of the axle position since balancing started"><div class="label">Position</div><div class="value"><span id="kfx">–</span><span class="unit">m</span></div></div>
+      <div class="tile" title="Kalman filter estimate of the forward speed"><div class="label">Speed</div><div class="value"><span id="kfv">–</span><span class="unit">m/s</span></div></div>
     </div>
   </section>
 
@@ -169,11 +175,27 @@
   </section>
 
   <section>
+    <div class="head">
+      <h2>Position</h2>
+      <div class="legend"><span style="--c: var(--a)">Estimate (Kalman)</span><span style="--c: var(--b)">Reference</span></div>
+    </div>
+    <canvas id="position"></canvas>
+  </section>
+
+  <section>
+    <div class="head">
+      <h2>Wall distance</h2>
+      <div class="legend"><span style="--c: var(--a)">Corrected (valid only)</span><span style="--c: var(--c)">Raw range</span></div>
+    </div>
+    <canvas id="wallchart"></canvas>
+  </section>
+
+  <section>
     <h2>Log</h2>
     <div class="row">
       <a class="button" href="/api/segway/telemetry.csv" download>Download CSV</a>
     </div>
-    <div class="note">Every sample the robot sends (50 Hz, raw IMU included) is appended to the server's CSV log.
+    <div class="note">Every sample the robot sends (50 Hz, raw IMU and ToF included) is appended to the server's CSV log.
       Charts show the last 10 seconds.</div>
   </section>
 </main>
@@ -188,6 +210,9 @@ const CHARTS = [
   { canvas: $('angle'), series: [['pitch_deg', '--a'], ['target_deg', '--b']], unit: '°', minRange: 10 },
   { canvas: $('rate'), series: [['pitch_rate_dps', '--a'], ['yaw_rate_dps', '--c']], unit: '°/s', minRange: 50 },
   { canvas: $('duty'), series: [['u_left', '--a'], ['u_right', '--c']], unit: '', minRange: 1, fixed: true },
+  { canvas: $('position'), series: [['kf_x_m', '--a'], ['ref_x_m', '--b']], unit: 'm', minRange: 0.1 },
+  { canvas: $('wallchart'), unit: 'm', minRange: 0.5, positive: true,
+    series: [[s => s.tof_x_m, '--a'], [s => s.tof_range_mm == null ? null : s.tof_range_mm / 1000, '--c']] },
 ];
 
 let cmd = null;     // latest command from the server
@@ -221,17 +246,18 @@ function showCommand(c) {
   cmd = c;
   $('enable').textContent = c.enabled ? 'Disable motors' : 'Enable motors';
   $('enable').classList.toggle('primary', !c.enabled);
-  const g = c.gains;
-  $('active').textContent = `Active: target ${c.trim_deg}°, Kp ${g.kp}, Ki ${g.ki}, Kd ${g.kd} (v${c.version})`;
+  const t = c.lqr;
+  $('active').textContent = `Active: target ${c.trim_deg}°, LQR limits ${t.max_position_m} m, ${t.max_pitch_deg}°, ` +
+    `${t.max_speed_mps} m/s, ${t.max_pitch_rate_dps}°/s, ${t.max_volts} V (v${c.version})`;
   // Fill the form once, after that it belongs to the user until they press Apply
   if (first) fillTuning(c);
 }
 
+const TUNING = ['max_position_m', 'max_pitch_deg', 'max_speed_mps', 'max_pitch_rate_dps', 'max_volts'];
+
 function fillTuning(c) {
   $('trim_deg').value = c.trim_deg;
-  $('kp').value = c.gains.kp;
-  $('ki').value = c.gains.ki;
-  $('kd').value = c.gains.kd;
+  for (const k of TUNING) $(k).value = c.lqr[k];
 }
 
 $('enable').onclick = () => send('PUT', '/api/segway', { enabled: !(cmd && cmd.enabled) });
@@ -240,7 +266,9 @@ $('stop').onclick = () => send('POST', '/api/segway/stop');
 $('tune').onsubmit = async e => {
   e.preventDefault();
   const num = id => parseFloat($(id).value);
-  await send('PUT', '/api/segway', { trim_deg: num('trim_deg'), kp: num('kp'), ki: num('ki'), kd: num('kd') });
+  const body = { trim_deg: num('trim_deg') };
+  for (const k of TUNING) body[k] = num(k);
+  await send('PUT', '/api/segway', body);
   if (cmd) fillTuning(cmd);
 };
 
@@ -263,14 +291,14 @@ function showHeld() {
 function driveVector() {
   const on = d => held.has(d) ? 1 : 0;
   return {
-    lean_deg: (on('fwd') - on('back')) * parseFloat($('leanMax').value),
-    turn: (on('left') - on('right')) * parseFloat($('turnMax').value),
+    speed_mps: (on('fwd') - on('back')) * parseFloat($('speedMax').value),
+    yaw_rate_dps: (on('left') - on('right')) * parseFloat($('turnMax').value),
   };
 }
 
 setInterval(() => {
   const v = driveVector();
-  const driving = v.lean_deg !== 0 || v.turn !== 0;
+  const driving = v.speed_mps !== 0 || v.yaw_rate_dps !== 0;
   // Keep sending while driving, then once more with zeros
   if (driving || wasDriving) send('POST', '/api/segway/drive', v);
   wasDriving = driving;
@@ -299,7 +327,7 @@ document.querySelectorAll('.pad button').forEach(b => {
   }
 });
 
-for (const [input, out, fmt] of [['leanMax', 'leanOut', v => v + '°'], ['turnMax', 'turnOut', v => v]]) {
+for (const [input, out, fmt] of [['speedMax', 'speedOut', v => v + ' m/s'], ['turnMax', 'turnOut', v => v + '°/s']]) {
   const show = () => $(out).textContent = fmt($(input).value);
   $(input).addEventListener('input', show);
   show();
@@ -353,6 +381,10 @@ function showValues() {
   $('uright').textContent = (s.u_right * 100).toFixed(0);
   $('loop').textContent = s.loop_us;
   $('link').textContent = s.link_ok ? 'ok' : 'lost';
+  $('wall').textContent = s.tof_x_m == null ? '–' : s.tof_x_m.toFixed(3);
+  $('tof').textContent = s.tof_result ? s.tof_result.replace('_', ' ') : '–';
+  $('kfx').textContent = s.kf_x_m == null ? '–' : s.kf_x_m.toFixed(3);
+  $('kfv').textContent = s.kf_v_mps == null ? '–' : s.kf_v_mps.toFixed(2);
 }
 
 // Round up to 1, 2 or 5 times a power of ten so the scale doesn't jitter
@@ -361,7 +393,10 @@ function niceCeil(v) {
   return [1, 2, 5, 10].find(m => v <= m * p) * p;
 }
 
-function drawChart({ canvas, series, unit, minRange, fixed }) {
+// A series is a sample field name or a function of the sample. null/undefined = no value
+const value = (s, k) => typeof k === 'function' ? k(s) : s[k];
+
+function drawChart({ canvas, series, unit, minRange, fixed, positive }) {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
@@ -377,17 +412,23 @@ function drawChart({ canvas, series, unit, minRange, fixed }) {
 
   let range = minRange;
   if (!fixed) {
-    for (const s of samples) for (const [k] of series) range = Math.max(range, Math.abs(s[k]));
+    for (const s of samples) for (const [k] of series) {
+      const v = value(s, k);
+      if (v != null) range = Math.max(range, Math.abs(v));
+    }
     range = niceCeil(range);
   }
 
   const pad = 6;
-  const y = v => h / 2 - v / range * (h / 2 - pad);
+  // Symmetric around zero, or 0..range for positive-only values
+  const y = positive
+    ? v => h - pad - v / range * (h - 2 * pad)
+    : v => h / 2 - v / range * (h / 2 - pad);
 
   // Zero line and half-range guides
   ctx.lineWidth = 1;
   ctx.strokeStyle = color('--border');
-  for (const v of [-range / 2, 0, range / 2]) {
+  for (const v of positive ? [0, range / 2] : [-range / 2, 0, range / 2]) {
     ctx.setLineDash(v === 0 ? [] : [4, 4]);
     ctx.beginPath();
     ctx.moveTo(0, Math.round(y(v)) + 0.5);
@@ -417,10 +458,14 @@ function drawChart({ canvas, series, unit, minRange, fixed }) {
     for (const [key, c] of series) {
       ctx.strokeStyle = color(c);
       ctx.beginPath();
-      samples.forEach((s, j) => {
-        const px = x(s.t_us), py = y(s[key]);
-        j ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
-      });
+      let penDown = false;
+      for (const s of samples) {
+        const v = value(s, key);
+        if (v == null) { penDown = false; continue; }  // gap in the line
+        const px = x(s.t_us), py = y(v);
+        penDown ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+        penDown = true;
+      }
       ctx.stroke();
     }
   }
@@ -430,7 +475,7 @@ function drawChart({ canvas, series, unit, minRange, fixed }) {
   ctx.textBaseline = 'top';
   ctx.fillText(`+${range} ${unit}`, 6, 4);
   ctx.textBaseline = 'bottom';
-  ctx.fillText(`−${range} ${unit}`, 6, h - 4);
+  ctx.fillText(positive ? `0 ${unit}` : `−${range} ${unit}`, 6, h - 4);
   ctx.textAlign = 'right';
   ctx.fillText('now', w - 6, h - 4);
   ctx.textAlign = 'left';
