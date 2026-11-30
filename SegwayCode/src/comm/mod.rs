@@ -22,32 +22,45 @@ fn new_http(timeout: Duration) -> anyhow::Result<EspHttpConnection> {
     })?)
 }
 
-/// GET `url` and return the body. Fails on a status other than 200 or a body over `max_len`
-/// bytes; the connection may then be left mid-response, so drop it.
+/// GET `url` and hand the body to `chunk` piece by piece. Fails on a status other than 200, a
+/// body over `max_len` bytes or an error from `chunk`; the connection may then be left
+/// mid-response, so drop it.
+fn get_with(
+    http: &mut EspHttpConnection,
+    url: &str,
+    accept: &str,
+    max_len: usize,
+    mut chunk: impl FnMut(&[u8]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    http.initiate_request(Method::Get, url, &[("accept", accept)])?;
+    http.initiate_response()?;
+    let status = http.status();
+    anyhow::ensure!(status == 200, "server returned HTTP {status}");
+
+    let mut total = 0;
+    let mut buf = [0u8; 512];
+    loop {
+        let n = http.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        total += n;
+        anyhow::ensure!(total <= max_len, "response longer than {max_len} bytes");
+        chunk(&buf[..n])?;
+    }
+}
+
+/// GET `url` and return the body, see `get_with`.
 fn get(
     http: &mut EspHttpConnection,
     url: &str,
     accept: &str,
     max_len: usize,
 ) -> anyhow::Result<Vec<u8>> {
-    http.initiate_request(Method::Get, url, &[("accept", accept)])?;
-    http.initiate_response()?;
-    let status = http.status();
-
     let mut body = Vec::new();
-    let mut buf = [0u8; 512];
-    loop {
-        let n = http.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        anyhow::ensure!(
-            body.len() + n <= max_len,
-            "response longer than {max_len} bytes"
-        );
-        body.extend_from_slice(&buf[..n]);
-    }
-
-    anyhow::ensure!(status == 200, "server returned HTTP {status}");
+    get_with(http, url, accept, max_len, |b| {
+        body.extend_from_slice(b);
+        Ok(())
+    })?;
     Ok(body)
 }

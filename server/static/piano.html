@@ -86,15 +86,24 @@
     </div>
     <div class="kb-wrap"><div id="keyboard" class="keyboard"></div></div>
     <div class="note">Play with the mouse, touch or the computer keyboard: the bottom row (Z S X D C …) is the lower
-      octave, the top row (Q 2 W 3 E …) the upper one, - and = shift the octave. The robot has a single buzzer, so
-      one note sounds at a time: the last key pressed, and releasing it goes back to a key still held. Notes reach
-      the robot after a network round trip, but keep the rhythm they were played in.</div>
+      octave, the top row (Q 2 W 3 E …) the upper one, - and = shift the octave. Up to 3 keys sound together (the
+      last 3 pressed). The robot has a single buzzer, so it plays a chord as an arpeggio, cycling through its notes
+      every 20 ms. Notes reach the robot after a network round trip, but keep the rhythm they were played in.</div>
   </section>
 
   <section>
     <h2>Melody from an audio file</h2>
     <div class="row">
       <input id="file" type="file" accept="audio/*,.mp3">
+    </div>
+    <div class="row" style="margin-top: 8px">
+      <label>Method <select id="method">
+        <option value="chords" selected>Chords (Basic Pitch)</option>
+        <option value="melody">Single voice (fast, offline)</option>
+      </select></label>
+      <label>Voices <select id="voices">
+        <option value="1">1: melody</option><option value="2">2: + bass</option><option value="3" selected>3: + one more</option>
+      </select></label>
       <label>Octave shift <select id="shift">
         <option value="-2">−2</option><option value="-1">−1</option><option value="0" selected>0</option>
         <option value="1">+1</option><option value="2">+2</option>
@@ -110,10 +119,13 @@
       <button id="stopRobot">Stop robot</button>
     </div>
     <div id="melodyInfo" class="note"></div>
-    <div class="note">The browser decodes the file (MP3 or any format it can play) and follows its main pitch, turning
-      it into notes for the buzzer. A single melody line (singing, whistling, a solo instrument) works well; with
-      chords and drums it follows whatever is loudest. Notes are moved by octaves into the range the buzzer plays
-      well (130–4000 Hz). At most 4000 notes.</div>
+    <div class="note"><b>Chords</b> runs Spotify's Basic Pitch (a small neural network, loaded once from the
+      jsDelivr CDN, about 1 MB plus TensorFlow.js) on the file in this browser. It finds the notes of every
+      instrument; at each moment the robot gets the highest (the melody), then the lowest (the bass), then the
+      loudest of the rest, up to the number of voices, played as an arpeggio. Takes a few seconds per minute of
+      music with a GPU, longer without. <b>Single voice</b> follows only the main pitch, needs no download and is
+      instant: fine for one melody line (singing, whistling, a solo instrument). Notes are moved by octaves into the
+      range the buzzer plays well (130–4000 Hz). At most 4000 steps.</div>
   </section>
 
   <div id="error"></div>
@@ -141,9 +153,9 @@ function showError(e) {
   $('error').textContent = e ? e.message || String(e) : '';
 }
 
-// Notes go out one after another so they can't overtake each other on parallel connections
+// Changes go out one after another so they can't overtake each other on parallel connections
 let chain = Promise.resolve();
-function sendNote(hz) {
+function sendChord(hz) {
   const body = { hz, t_ms: Math.round(performance.now()) };
   chain = chain.then(() => api('POST', '/api/piano/note', body)).then(() => showError(null), showError);
 }
@@ -160,7 +172,7 @@ async function pollStatus() {
     status.textContent = s.robot_listening ? 'robot listening'
       : s.robot_age_ms == null ? 'robot not connected' : `robot last seen ${Math.round(s.robot_age_ms / 1000)} s ago`;
     $('melodyInfo').textContent = s.melody
-      ? `Last sent to the robot: ${s.melody.name || 'melody'}, ${s.melody.notes} notes, ${fmtTime(s.melody.duration_ms)}`
+      ? `Last sent to the robot: ${s.melody.name || 'melody'}, ${s.melody.steps} steps, ${fmtTime(s.melody.duration_ms)}`
       : '';
   } catch (e) {
     $('status').className = 'bad';
@@ -176,26 +188,34 @@ function fmtTime(ms) {
 // ---------------------------------------------------------------------------------------------
 // Sound in the browser (optional echo of the keyboard, and the melody preview)
 
+// One oscillator per voice: the browser can play a real chord
 let audio = null;
-function localTone(hz) {
+function localChord(chord) {
   if (!$('local').checked && !audio) return;
   if (!audio) {
     const ctx = new AudioContext();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'square';
-    gain.gain.value = 0;
-    osc.connect(gain).connect(ctx.destination);
-    osc.start();
-    audio = { ctx, osc, gain };
+    const voices = [];
+    for (let i = 0; i < Pitch.MAX_VOICES; i++) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      gain.gain.value = 0;
+      osc.connect(gain).connect(ctx.destination);
+      osc.start();
+      voices.push({ osc, gain });
+    }
+    audio = { ctx, voices };
   }
-  const { ctx, osc, gain } = audio;
-  if (hz && $('local').checked) {
-    osc.frequency.setValueAtTime(hz, ctx.currentTime);
-    gain.gain.setTargetAtTime(0.05, ctx.currentTime, 0.003);
-  } else {
-    gain.gain.setTargetAtTime(0, ctx.currentTime, 0.005);
-  }
+  const { ctx, voices } = audio;
+  voices.forEach(({ osc, gain }, i) => {
+    const hz = $('local').checked ? chord[i] : 0;
+    if (hz) {
+      osc.frequency.setValueAtTime(hz, ctx.currentTime);
+      gain.gain.setTargetAtTime(0.04, ctx.currentTime, 0.003);
+    } else {
+      gain.gain.setTargetAtTime(0, ctx.currentTime, 0.005);
+    }
+  });
 }
 
 let preview = null;
@@ -205,8 +225,10 @@ function stopPreview() {
   $('preview').textContent = 'Preview here';
 }
 
-function startPreview(notes) {
+// What the robot plays: the steps' chords as an arpeggio on one square wave
+function startPreview(steps) {
   stopPreview();
+  const notes = Pitch.arpeggiate(steps, Pitch.ARP_MS);
   const ctx = new AudioContext();
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -248,7 +270,7 @@ const MIN_OCTAVE = 3, MAX_OCTAVE = 6; // the robot's PWM goes down to about 80 H
 
 let octave = 4;
 const held = [];      // [{src, semi}], newest last
-let sounding = null;  // semitone playing now, null = silent
+let sounding = [];    // semitones sounding now, low to high
 
 function keyLabel(code) {
   return code.replace(/^Key|^Digit/, '')
@@ -315,18 +337,23 @@ function releaseAll() {
 }
 
 function update() {
-  const target = held.length ? held[held.length - 1].semi : null;
+  // The newest MAX_VOICES distinct keys
+  const target = [];
+  for (let i = held.length - 1; i >= 0 && target.length < Pitch.MAX_VOICES; i--) {
+    if (!target.includes(held[i].semi)) target.push(held[i].semi);
+  }
+  target.sort((a, b) => a - b);
   for (const el of $('keyboard').children) {
     const semi = +el.dataset.semi;
     el.classList.toggle('held', held.some(h => h.semi === semi));
-    el.classList.toggle('sounding', semi === target);
+    el.classList.toggle('sounding', target.includes(semi));
   }
-  if (target === sounding) return;
+  if (target.length === sounding.length && target.every((s, i) => s === sounding[i])) return;
   sounding = target;
-  const hz = target === null ? 0 : hzOf(target);
-  $('playing').textContent = target === null ? '–' : Pitch.noteName(midiOf(target));
-  sendNote(hz);
-  localTone(hz);
+  const chord = target.map(hzOf);
+  $('playing').textContent = target.length ? target.map(s => Pitch.noteName(midiOf(s))).join(' ') : '–';
+  sendChord(chord);
+  localChord(chord);
 }
 
 function shiftOctave(by) {
@@ -354,7 +381,7 @@ window.addEventListener('blur', releaseAll);
 
 $('octDown').addEventListener('click', () => shiftOctave(-1));
 $('octUp').addEventListener('click', () => shiftOctave(1));
-$('local').addEventListener('change', () => localTone(sounding === null ? 0 : hzOf(sounding)));
+$('local').addEventListener('change', () => localChord(sounding.map(hzOf)));
 $('silence').addEventListener('click', () => {
   releaseAll();
   stopPreview();
@@ -364,19 +391,47 @@ $('silence').addEventListener('click', () => {
 // ---------------------------------------------------------------------------------------------
 // Melody from a file
 
-const RATE = 11025; // what Pitch.melodyFromSamples is tuned for
-let melody = null;  // {name, notes}
+const YIN_RATE = 11025;   // what Pitch.melodyFromSamples is tuned for
+const BP_RATE = 22050;    // what Basic Pitch expects
+const BP_VERSION = '1.0.1';
+const BP_URL = `https://cdn.jsdelivr.net/npm/@spotify/basic-pitch@${BP_VERSION}`;
+let melody = null;        // {name, steps}
+let basicPitch = null;    // {lib, model}, loaded on first use
 
-async function decode(file) {
+/** Mono samples of `file` at `rate` (decodeAudioData resamples to the context's rate). */
+async function decode(file, rate) {
   const data = await file.arrayBuffer();
-  // decodeAudioData resamples to the context's rate
-  const buf = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(data);
+  const buf = await new OfflineAudioContext(1, 1, rate).decodeAudioData(data);
   const mono = new Float32Array(buf.length);
   for (let c = 0; c < buf.numberOfChannels; c++) {
     const ch = buf.getChannelData(c);
     for (let i = 0; i < ch.length; i++) mono[i] += ch[i] / buf.numberOfChannels;
   }
   return mono;
+}
+
+async function loadBasicPitch(info) {
+  if (!basicPitch) {
+    info('Loading Basic Pitch…');
+    const lib = await import(`${BP_URL}/+esm`);
+    basicPitch = { lib, model: new lib.BasicPitch(`${BP_URL}/model/model.json`) };
+  }
+  return basicPitch;
+}
+
+/** Note events [{start, dur, midi, amp}] of every instrument, by Basic Pitch. */
+async function transcribe(samples, minNoteMs, info) {
+  const { lib, model } = await loadBasicPitch(info);
+  const frames = [], onsets = [], contours = [];
+  await model.evaluateModel(samples, (f, o, c) => {
+    frames.push(...f);
+    onsets.push(...o);
+    contours.push(...c);
+  }, p => info(`Finding notes… ${Math.round(p * 100)} %`));
+  // Thresholds as in Basic Pitch's own tools; note length in model frames (22050 / 256 per s)
+  const minFrames = Math.max(1, Math.round(minNoteMs / 1000 * BP_RATE / 256));
+  const notes = lib.noteFramesToTime(lib.outputToNotesPoly(frames, onsets, 0.5, 0.3, minFrames));
+  return notes.map(n => ({ start: n.startTimeSeconds, dur: n.durationSeconds, midi: n.pitchMidi, amp: n.amplitude }));
 }
 
 async function convert() {
@@ -388,24 +443,40 @@ async function convert() {
   showError(null);
   stopPreview();
   $('convert').disabled = $('preview').disabled = $('play').disabled = true;
-  const info = $('convInfo');
+  const infoEl = $('convInfo');
+  const info = text => { infoEl.textContent = text; };
+  const options = {
+    octaveShift: +$('shift').value,
+    minNoteMs: +$('minNote').value || 60,
+    voices: +$('voices').value,
+  };
   try {
-    info.textContent = 'Decoding…';
-    const samples = await decode(file);
-    const options = { octaveShift: +$('shift').value, minNoteMs: +$('minNote').value || 60 };
-    const result = await Pitch.melodyFromSamples(samples, RATE, options, async f => {
-      info.textContent = `Finding notes… ${Math.round(f * 100)} %`;
-      await new Promise(r => setTimeout(r));
-    });
-    if (!result.notes.length) throw new Error('No notes found: the file may be silent or have no clear pitch');
-    melody = { name: file.name, notes: result.notes };
-    const ms = result.notes.reduce((sum, [, d]) => sum + d, 0);
-    info.textContent = `${file.name}: ${result.notes.filter(([hz]) => hz).length} notes, ${fmtTime(ms)}`
-      + (result.truncated ? ' (cut off at 4000 notes)' : '');
-    drawRoll(result.notes);
+    let result;
+    if ($('method').value === 'chords') {
+      info('Decoding…');
+      const samples = await decode(file, BP_RATE);
+      const events = await transcribe(samples, options.minNoteMs, info);
+      result = Pitch.chordsFromNotes(events, options);
+    } else {
+      info('Decoding…');
+      const samples = await decode(file, YIN_RATE);
+      result = await Pitch.melodyFromSamples(samples, YIN_RATE, options, async f => {
+        info(`Finding notes… ${Math.round(f * 100)} %`);
+        await new Promise(r => setTimeout(r));
+      });
+    }
+    if (!result.steps.some(([, chord]) => chord.length)) {
+      throw new Error('No notes found: the file may be silent or have no clear pitch');
+    }
+    melody = { name: file.name, steps: result.steps };
+    const ms = result.steps.reduce((sum, [d]) => sum + d, 0);
+    const chords = result.steps.filter(([, c]) => c.length > 1).length;
+    info(`${file.name}: ${result.steps.length} steps (${chords} chords), ${fmtTime(ms)}`
+      + (result.truncated ? ' (cut off at 4000 steps)' : ''));
+    drawRoll(result.steps);
     $('preview').disabled = $('play').disabled = false;
   } catch (e) {
-    info.textContent = '';
+    info('');
     showError(e);
   } finally {
     $('convert').disabled = false;
@@ -413,7 +484,7 @@ async function convert() {
 }
 
 // Piano roll: time across, pitch up
-function drawRoll(notes) {
+function drawRoll(steps) {
   const canvas = $('roll');
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -422,18 +493,17 @@ function drawRoll(notes) {
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  if (!notes || !notes.length) return;
+  if (!steps || !steps.length) return;
 
-  const midis = notes.filter(([hz]) => hz).map(([hz]) => Pitch.hzToMidi(hz));
+  const midis = steps.flatMap(([, chord]) => chord.map(hz => Pitch.hzToMidi(hz)));
   const lo = Math.floor(Math.min(...midis)) - 1, hi = Math.ceil(Math.max(...midis)) + 1;
-  const total = notes.reduce((sum, [, ms]) => sum + ms, 0);
+  const total = steps.reduce((sum, [ms]) => sum + ms, 0);
   const css = getComputedStyle(document.documentElement);
   ctx.fillStyle = css.getPropertyValue('--accent').trim();
   let t = 0;
-  for (const [hz, ms] of notes) {
-    if (hz) {
-      const m = Pitch.hzToMidi(hz);
-      const y = h - ((m - lo) / (hi - lo)) * h;
+  for (const [ms, chord] of steps) {
+    for (const hz of chord) {
+      const y = h - ((Pitch.hzToMidi(hz) - lo) / (hi - lo)) * h;
       ctx.fillRect((t / total) * w, y - 2, Math.max(1, (ms / total) * w), 4);
     }
     t += ms;
@@ -445,7 +515,7 @@ function drawRoll(notes) {
 }
 
 $('convert').addEventListener('click', convert);
-$('preview').addEventListener('click', () => preview ? stopPreview() : melody && startPreview(melody.notes));
+$('preview').addEventListener('click', () => preview ? stopPreview() : melody && startPreview(melody.steps));
 $('play').addEventListener('click', async () => {
   if (!melody) return;
   try {
@@ -457,7 +527,8 @@ $('play').addEventListener('click', async () => {
   }
 });
 $('stopRobot').addEventListener('click', stopRobot);
-window.addEventListener('resize', () => drawRoll(melody && melody.notes));
+window.addEventListener('resize', () => drawRoll(melody && melody.steps));
+$('method').addEventListener('change', () => { $('voices').disabled = $('method').value !== 'chords'; });
 
 buildKeyboard();
 pollStatus();

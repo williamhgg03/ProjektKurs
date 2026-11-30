@@ -267,8 +267,11 @@ pub const PIANO_RESYNC_MS: u64 = 2000;
 pub const PIANO_MAX_NOTE_MS: u64 = 10_000;
 /// Status tunes wait until the piano has been quiet this long, ms.
 pub const PIANO_IDLE_MS: u64 = 1000;
-/// Longest melody, 4 bytes per note in RAM. The server has the same limit.
-pub const MAX_MELODY_NOTES: usize = 4000;
+/// Chord notes take turns this fast (the buzzer plays one tone at a time), ms. 20 ms is the
+/// classic "chiptune" arpeggio: heard as a chord, with a buzz.
+pub const PIANO_ARP_MS: u64 = 20;
+/// Longest melody, 8 bytes per step in RAM. The server has the same limit.
+pub const MAX_MELODY_STEPS: usize = 4000;
 
 // ---------------------------------------------------------------------------------------------
 // Networking / telemetry

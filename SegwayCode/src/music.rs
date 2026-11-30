@@ -2,39 +2,70 @@
 // state machine (buzzer.rs owns the hardware and feeds this).
 //
 // Priority, highest first:
-//   1. alarm tune (Fault, Fallen): cuts off the melody and the live note
+//   1. alarm tune (Fault, Fallen): cuts off the melody and the live chord
 //   2. other status tunes: wait until the music is idle, see `ready_for_signal`
-//   3. melody: plays its notes back to back
-//   4. live note from the piano page
+//   3. melody: plays its steps back to back
+//   4. live chord from the piano page
 //
-// Live notes come with the time the key was pressed (the page's clock), and arrive after a
+// Music comes in chords of up to MAX_VOICES notes. The buzzer makes one tone at a time, so a
+// chord is played as an arpeggio: its notes in turn, low to high, `arp_ms` each, starting over
+// with every new chord. Fast enough, it is heard as the chord (the "chiptune" chord).
+//
+// Live chords come with the time the keys changed (the page's clock), and arrive after a
 // network delay that varies. To keep the rhythm, each is played at `t_ms + offset`:
-//   - the offset is set on the first note after `resync_ms` of quiet, to local time - t_ms plus
-//     `jitter_ms` of slack
-//   - a note that would already be late plays at once, and the offset grows by the lateness so
-//     the notes after it keep their spacing
-//   - a note `resync_ms` or more in the future means the clock changed (another page): resync
-// A live note left on for `max_note_ms` turns off, in case the page closed mid-note.
+//   - the offset is set on the first change after `resync_ms` of quiet, to local time - t_ms
+//     plus `jitter_ms` of slack
+//   - a change that would already be late plays at once, and the offset grows by the lateness
+//     so the changes after it keep their spacing
+//   - a change `resync_ms` or more in the future means the clock changed (another page): resync
+// A live chord left on for `max_note_ms` turns off, in case the page closed mid-note.
 //
 // Pure, no crate imports: test on the host with
 //   rustc --edition 2024 --test src/music.rs -o /tmp/music && /tmp/music
 
-use std::borrow::Cow;
 use std::collections::VecDeque;
 
-/// (Hz, ms). 0 Hz is a rest.
+/// Most notes sounding at once. The server has the same limit.
+pub const MAX_VOICES: usize = 3;
+
+/// Up to MAX_VOICES notes in Hz, sorted low to high, 0 = unused. All 0 is silence.
+pub type Chord = [u16; MAX_VOICES];
+
+pub const SILENT: Chord = [0; MAX_VOICES];
+
+/// A chord from any list of Hz: sorted, without repeats or zeros, the lowest MAX_VOICES.
+pub fn chord(notes: &[u16]) -> Chord {
+    let mut sorted = [u16::MAX; 8];
+    let mut n = 0;
+    for &hz in notes.iter().filter(|&&hz| hz > 0) {
+        if n < sorted.len() && !sorted[..n].contains(&hz) {
+            sorted[n] = hz;
+            n += 1;
+        }
+    }
+    sorted[..n].sort_unstable();
+    let mut out = SILENT;
+    for (o, &hz) in out.iter_mut().zip(&sorted[..n]) {
+        *o = hz;
+    }
+    out
+}
+
+/// A status tune note: (Hz, ms), 0 Hz is a rest.
 pub type Note = (u16, u16);
+/// A melody step: (ms, chord).
+pub type Step = (u16, Chord);
 
 /// From the piano page, via comm::sound.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Music {
-    /// Live keyboard: `hz` from `t_ms` on (page clock), 0 = off.
+    /// Live keyboard: the keys held from `t_ms` on (page clock), SILENT = off.
     Note {
         t_ms: u64,
-        hz: u16,
+        chord: Chord,
     },
-    Melody(Vec<Note>),
-    /// Silence the melody and the live note.
+    Melody(Vec<Step>),
+    /// Silence the melody and the live chord.
     Stop,
 }
 
@@ -42,39 +73,59 @@ pub enum Music {
 pub struct Limits {
     /// Slack added to the network delay of live notes, ms.
     pub jitter_ms: u64,
-    /// A live note on for this long turns off, ms.
+    /// A live chord on for this long turns off, ms.
     pub max_note_ms: u64,
     /// Quiet time after which the live timing starts over, ms.
     pub resync_ms: u64,
     /// Status tunes wait until no live note has come for this long, ms.
     pub idle_ms: u64,
+    /// Each note of a chord sounds this long in turn, ms.
+    pub arp_ms: u64,
 }
 
-/// A list of notes being played, each followed by `gap_ms` of silence.
+#[derive(Debug)]
+enum Steps {
+    Tune(&'static [Note]),
+    Melody(Vec<Step>),
+}
+
+impl Steps {
+    /// Length and chord of step `i`.
+    fn get(&self, i: usize) -> Option<(u64, Chord)> {
+        match self {
+            Steps::Tune(notes) => notes.get(i).map(|&(hz, ms)| (ms as u64, chord(&[hz]))),
+            Steps::Melody(steps) => steps.get(i).map(|&(ms, c)| (ms as u64, c)),
+        }
+    }
+}
+
+/// Steps being played, each followed by `gap_ms` of silence.
 #[derive(Debug)]
 struct Sequence {
-    notes: Cow<'static, [Note]>,
+    steps: Steps,
     gap_ms: u64,
     index: usize,
     in_gap: bool,
-    /// When the current note (or gap) ends, ms.
+    /// When the current step started and when it (or its gap) ends, ms.
+    started: u64,
     until: u64,
 }
 
 impl Sequence {
-    fn start(notes: Cow<'static, [Note]>, gap_ms: u64, now: u64) -> Option<Self> {
-        let first = notes.first()?.1 as u64;
+    fn start(steps: Steps, gap_ms: u64, now: u64) -> Option<Self> {
+        let (first, _) = steps.get(0)?;
         Some(Self {
-            notes,
+            steps,
             gap_ms,
             index: 0,
             in_gap: false,
+            started: now,
             until: now + first,
         })
     }
 
-    /// Step to the note sounding at `now`. False when the sequence is over. Steps by the notes'
-    /// own lengths, so a late call doesn't stretch the timing.
+    /// Step to the one sounding at `now`. False when the sequence is over. Steps by their own
+    /// lengths, so a late call doesn't stretch the timing.
     fn advance(&mut self, now: u64) -> bool {
         while now >= self.until {
             if !self.in_gap && self.gap_ms > 0 {
@@ -83,8 +134,11 @@ impl Sequence {
             } else {
                 self.index += 1;
                 self.in_gap = false;
-                match self.notes.get(self.index) {
-                    Some(&(_, ms)) => self.until += ms as u64,
+                match self.steps.get(self.index) {
+                    Some((ms, _)) => {
+                        self.started = self.until;
+                        self.until += ms;
+                    }
                     None => return false,
                 }
             }
@@ -92,9 +146,12 @@ impl Sequence {
         true
     }
 
-    fn sound(&self) -> Option<u16> {
-        let hz = self.notes[self.index].0;
-        (!self.in_gap && hz > 0).then_some(hz)
+    /// The chord sounding and since when.
+    fn sound(&self) -> (Chord, u64) {
+        match self.steps.get(self.index) {
+            Some((_, c)) if !self.in_gap => (c, self.started),
+            _ => (SILENT, self.started),
+        }
     }
 }
 
@@ -102,14 +159,14 @@ pub struct Sequencer {
     limits: Limits,
     tune: Option<Sequence>,
     melody: Option<Sequence>,
-    /// Live notes waiting for their time: (local ms, Hz).
-    queue: VecDeque<(u64, u16)>,
-    /// The live note sounding (0 = none) and since when.
-    live_hz: u16,
+    /// Live chords waiting for their time: (local ms, chord).
+    queue: VecDeque<(u64, Chord)>,
+    /// The live chord sounding (SILENT = none) and since when.
+    live: Chord,
     live_since: u64,
     /// Local time minus page time, ms.
     offset: Option<i64>,
-    /// Local time the last live note arrived.
+    /// Local time the last live change arrived.
     last_live: Option<u64>,
 }
 
@@ -120,7 +177,7 @@ impl Sequencer {
             tune: None,
             melody: None,
             queue: VecDeque::new(),
-            live_hz: 0,
+            live: SILENT,
             live_since: 0,
             offset: None,
             last_live: None,
@@ -130,7 +187,7 @@ impl Sequencer {
     /// Play a status tune now, ending whatever tune was playing. Notes get `gap_ms` of silence
     /// after them, so repeated notes are heard separately.
     pub fn tune(&mut self, notes: &'static [Note], gap_ms: u64, now: u64) {
-        self.tune = Sequence::start(Cow::Borrowed(notes), gap_ms, now);
+        self.tune = Sequence::start(Steps::Tune(notes), gap_ms, now);
     }
 
     /// Fault / Fallen: stop the music and play the alarm.
@@ -144,7 +201,7 @@ impl Sequencer {
     pub fn ready_for_signal(&self, now: u64) -> bool {
         self.tune.is_none()
             && self.melody.is_none()
-            && self.live_hz == 0
+            && self.live == SILENT
             && self.queue.is_empty()
             && self
                 .last_live
@@ -153,10 +210,10 @@ impl Sequencer {
 
     pub fn music(&mut self, music: Music, now: u64) {
         match music {
-            Music::Note { t_ms, hz } => self.live(t_ms, hz, now),
-            Music::Melody(notes) => {
+            Music::Note { t_ms, chord } => self.live(t_ms, chord, now),
+            Music::Melody(steps) => {
                 self.silence();
-                self.melody = Sequence::start(Cow::Owned(notes), 0, now);
+                self.melody = Sequence::start(Steps::Melody(steps), 0, now);
             }
             Music::Stop => self.silence(),
         }
@@ -165,10 +222,10 @@ impl Sequencer {
     fn silence(&mut self) {
         self.melody = None;
         self.queue.clear();
-        self.live_hz = 0;
+        self.live = SILENT;
     }
 
-    fn live(&mut self, t_ms: u64, hz: u16, now: u64) {
+    fn live(&mut self, t_ms: u64, chord: Chord, now: u64) {
         // Playing the piano takes over from a melody
         self.melody = None;
         let l = self.limits;
@@ -191,7 +248,7 @@ impl Sequencer {
         }
         self.offset = Some(offset);
         self.last_live = Some(now);
-        self.queue.push_back((at as u64, hz));
+        self.queue.push_back((at as u64, chord));
     }
 
     /// The frequency to sound at `now` (None = silent) and when that can next change.
@@ -202,29 +259,44 @@ impl Sequencer {
         if self.melody.as_mut().is_some_and(|m| !m.advance(now)) {
             self.melody = None;
         }
-        while let Some(&(at, hz)) = self.queue.front() {
+        while let Some(&(at, chord)) = self.queue.front() {
             if at > now {
                 break;
             }
             self.queue.pop_front();
-            self.live_hz = hz;
+            self.live = chord;
             self.live_since = at;
         }
         let stuck_at = self.live_since + self.limits.max_note_ms;
-        if self.live_hz != 0 && now >= stuck_at {
-            self.live_hz = 0;
+        if self.live != SILENT && now >= stuck_at {
+            self.live = SILENT;
         }
 
-        let sound = match (&self.tune, &self.melody) {
+        let (chord, since) = match (&self.tune, &self.melody) {
             (Some(t), _) => t.sound(),
             (None, Some(m)) => m.sound(),
-            (None, None) => (self.live_hz != 0).then_some(self.live_hz),
+            (None, None) => (self.live, self.live_since),
+        };
+        // The arpeggio: which of the chord's notes is due, and when the next one is
+        let voices = chord.iter().take_while(|&&hz| hz > 0).count();
+        let (sound, arp_next) = match voices {
+            0 => (None, None),
+            1 => (Some(chord[0]), None),
+            n => {
+                let arp = self.limits.arp_ms.max(1);
+                let turn = now.saturating_sub(since) / arp;
+                (
+                    Some(chord[turn as usize % n]),
+                    Some(since + (turn + 1) * arp),
+                )
+            }
         };
         let next = [
             self.tune.as_ref().map(|t| t.until),
             self.melody.as_ref().map(|m| m.until),
             self.queue.front().map(|&(at, _)| at),
-            (self.live_hz != 0).then_some(stuck_at),
+            (self.live != SILENT).then_some(stuck_at),
+            arp_next,
         ]
         .into_iter()
         .flatten()
@@ -242,18 +314,35 @@ mod tests {
         max_note_ms: 10_000,
         resync_ms: 2000,
         idle_ms: 1000,
+        arp_ms: 20,
     };
 
     fn sound(s: &mut Sequencer, now: u64) -> Option<u16> {
         s.tick(now).0
     }
 
+    fn note(t_ms: u64, hz: &[u16]) -> Music {
+        Music::Note {
+            t_ms,
+            chord: chord(hz),
+        }
+    }
+
+    #[test]
+    fn chords_are_sorted_and_capped() {
+        assert_eq!(chord(&[]), SILENT);
+        assert_eq!(chord(&[0]), SILENT);
+        assert_eq!(chord(&[392, 262, 330]), [262, 330, 392]);
+        assert_eq!(chord(&[440, 440, 0, 220]), [220, 440, 0]);
+        assert_eq!(chord(&[523, 392, 330, 262]), [262, 330, 392]);
+    }
+
     #[test]
     fn bunched_notes_keep_their_spacing() {
         // A tap (on, off) and the next note, all arriving in one network burst
         let mut s = Sequencer::new(LIMITS);
-        for (t, hz) in [(1000, 440), (1100, 0), (1200, 494)] {
-            s.music(Music::Note { t_ms: t, hz }, 5000);
+        for (t, hz) in [(1000, &[440][..]), (1100, &[]), (1200, &[494])] {
+            s.music(note(t, hz), 5000);
         }
         assert_eq!(sound(&mut s, 5039), None);
         assert_eq!(sound(&mut s, 5040), Some(440));
@@ -265,22 +354,10 @@ mod tests {
     #[test]
     fn late_note_plays_at_once_and_keeps_later_spacing() {
         let mut s = Sequencer::new(LIMITS);
-        s.music(
-            Music::Note {
-                t_ms: 1000,
-                hz: 440,
-            },
-            5000,
-        ); // at 5040
+        s.music(note(1000, &[440]), 5000); // at 5040
         // 160 ms later than the first one's delay
-        s.music(Music::Note { t_ms: 1100, hz: 0 }, 5300); // would be 5140: now
-        s.music(
-            Music::Note {
-                t_ms: 1200,
-                hz: 523,
-            },
-            5310,
-        ); // 100 ms after the late one
+        s.music(note(1100, &[]), 5300); // would be 5140: now
+        s.music(note(1200, &[523]), 5310); // 100 ms after the late one
         assert_eq!(sound(&mut s, 5299), Some(440));
         assert_eq!(sound(&mut s, 5300), None);
         assert_eq!(sound(&mut s, 5399), None);
@@ -290,39 +367,21 @@ mod tests {
     #[test]
     fn quiet_or_clock_change_resyncs() {
         let mut s = Sequencer::new(LIMITS);
-        s.music(
-            Music::Note {
-                t_ms: 1000,
-                hz: 440,
-            },
-            5000,
-        );
-        s.music(Music::Note { t_ms: 1100, hz: 0 }, 5100);
+        s.music(note(1000, &[440]), 5000);
+        s.music(note(1100, &[]), 5100);
         // 3 s of quiet, then a faster network: the new delay counts, not the old one
-        s.music(
-            Music::Note {
-                t_ms: 4200,
-                hz: 494,
-            },
-            8120,
-        );
+        s.music(note(4200, &[494]), 8120);
         assert_eq!(sound(&mut s, 8159), None);
         assert_eq!(sound(&mut s, 8160), Some(494));
         // Another page with a clock an hour ahead
-        s.music(
-            Music::Note {
-                t_ms: 3_600_000,
-                hz: 523,
-            },
-            8200,
-        );
+        s.music(note(3_600_000, &[523]), 8200);
         assert_eq!(sound(&mut s, 8240), Some(523));
     }
 
     #[test]
     fn stuck_note_turns_off() {
         let mut s = Sequencer::new(LIMITS);
-        s.music(Music::Note { t_ms: 0, hz: 440 }, 0);
+        s.music(note(0, &[440]), 0);
         assert_eq!(sound(&mut s, 40), Some(440));
         assert_eq!(s.tick(41).1, Some(10_040));
         assert_eq!(sound(&mut s, 10_039), Some(440));
@@ -330,13 +389,39 @@ mod tests {
     }
 
     #[test]
+    fn live_chord_arpeggiates() {
+        let mut s = Sequencer::new(LIMITS);
+        s.music(note(0, &[392, 262, 330]), 0); // from 40
+        assert_eq!(sound(&mut s, 40), Some(262));
+        assert_eq!(s.tick(45), (Some(262), Some(60)));
+        assert_eq!(sound(&mut s, 60), Some(330));
+        assert_eq!(sound(&mut s, 80), Some(392));
+        assert_eq!(sound(&mut s, 100), Some(262));
+        // A key released: the cycle starts over on the new chord
+        s.music(note(70, &[262, 392]), 100); // at 110
+        assert_eq!(sound(&mut s, 110), Some(262));
+        assert_eq!(sound(&mut s, 130), Some(392));
+        assert_eq!(sound(&mut s, 150), Some(262));
+    }
+
+    #[test]
     fn melody_plays_in_order_and_ends() {
         let mut s = Sequencer::new(LIMITS);
-        s.music(Music::Melody(vec![(440, 100), (0, 50), (523, 100)]), 0);
+        s.music(
+            Music::Melody(vec![
+                (100, chord(&[440])),
+                (50, SILENT),
+                (100, chord(&[523, 262])),
+            ]),
+            0,
+        );
         assert_eq!(sound(&mut s, 0), Some(440));
         assert_eq!(sound(&mut s, 99), Some(440));
         assert_eq!(sound(&mut s, 100), None);
-        assert_eq!(sound(&mut s, 150), Some(523));
+        // The chord step's arpeggio starts at the step, low note first
+        assert_eq!(sound(&mut s, 150), Some(262));
+        assert_eq!(sound(&mut s, 170), Some(523));
+        assert_eq!(sound(&mut s, 190), Some(262));
         // A late tick doesn't stretch it: still over at 250
         assert_eq!(sound(&mut s, 260), None);
         assert!(s.ready_for_signal(260));
@@ -359,8 +444,8 @@ mod tests {
     fn alarm_cuts_off_the_music() {
         static ALARM: [Note; 1] = [(587, 150)];
         let mut s = Sequencer::new(LIMITS);
-        s.music(Music::Melody(vec![(440, 5000)]), 0);
-        s.music(Music::Note { t_ms: 0, hz: 300 }, 10); // takes over from the melody
+        s.music(Music::Melody(vec![(5000, chord(&[440]))]), 0);
+        s.music(note(0, &[300]), 10); // takes over from the melody
         assert_eq!(sound(&mut s, 100), Some(300));
         s.alarm(&ALARM, 15, 200);
         assert_eq!(sound(&mut s, 200), Some(587));
@@ -373,15 +458,15 @@ mod tests {
         static TUNE: [Note; 1] = [(1000, 100)];
         let mut s = Sequencer::new(LIMITS);
         assert!(s.ready_for_signal(0));
-        s.music(Music::Melody(vec![(440, 500)]), 0);
+        s.music(Music::Melody(vec![(500, chord(&[440]))]), 0);
         assert!(!s.ready_for_signal(100));
         s.music(Music::Stop, 200);
         assert!(s.ready_for_signal(200));
-        // Live playing: not while a note sounds, nor within idle_ms of the last one
-        s.music(Music::Note { t_ms: 0, hz: 440 }, 300);
+        // Live playing: not while a note sounds, nor within idle_ms of the last change
+        s.music(note(0, &[440]), 300);
         s.tick(340);
         assert!(!s.ready_for_signal(340));
-        s.music(Music::Note { t_ms: 100, hz: 0 }, 400);
+        s.music(note(100, &[]), 400);
         s.tick(440);
         assert!(!s.ready_for_signal(1399));
         assert!(s.ready_for_signal(1400));

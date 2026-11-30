@@ -3,10 +3,11 @@
 // delays a drive command (comm::setpoints).
 //
 //   GET /device/segway/sound?since=N   -> {"seq": M, "events": [...]}, waits up to 10 s
-//     {"kind": "note", "t_ms": T, "hz": H}   live key: H Hz from T (page clock), 0 = off
-//     {"kind": "melody", "id": I, "len": L}  a melody to fetch:
-//   GET /device/segway/melody/I            -> L little-endian u16 pairs (Hz, ms)
-//     {"kind": "stop"}                       silence
+//     {"kind": "note", "t_ms": T, "hz": [..]} the keys held from T (page clock), [] = off
+//     {"kind": "melody", "id": I, "len": L}   a melody of L steps to fetch:
+//   GET /device/segway/melody/I             -> L steps of 8 bytes: little-endian u16 ms, then
+//                                              MAX_VOICES u16 Hz (0 = unused)
+//     {"kind": "stop"}                        silence
 //
 // The server answers a robot that just booted (no `since`) with the current seq and no events,
 // so old notes are never replayed.
@@ -19,11 +20,11 @@ use esp_idf_svc::hal::cpu::{self, Core};
 use esp_idf_svc::http::client::EspHttpConnection;
 use serde::Deserialize;
 
-use super::{SERVER_URL, get, new_http};
+use super::{SERVER_URL, get, get_with, new_http};
 use crate::config::{
-    LONG_POLL_TIMEOUT, MAX_MELODY_NOTES, RETRY_DELAY, SOUND_PRIORITY, SOUND_STACK,
+    LONG_POLL_TIMEOUT, MAX_MELODY_STEPS, RETRY_DELAY, SOUND_PRIORITY, SOUND_STACK,
 };
-use crate::music::{Music, Note};
+use crate::music::{self, Chord, MAX_VOICES, Music, Step};
 use crate::rtos;
 use crate::shared::SHARED;
 
@@ -38,10 +39,11 @@ struct Response {
 enum Event {
     Note {
         t_ms: u64,
-        hz: u16,
+        hz: Vec<u16>,
     },
     Melody {
         id: u64,
+        len: usize,
     },
     Stop,
     /// From a newer server, skipped.
@@ -141,14 +143,17 @@ fn poll(
     let mut reconnect = false;
     for event in response.events {
         let message = match event {
-            Event::Note { t_ms, hz } => Music::Note { t_ms, hz },
+            Event::Note { t_ms, hz } => Music::Note {
+                t_ms,
+                chord: music::chord(&hz),
+            },
             Event::Stop => Music::Stop,
-            Event::Melody { id } if reconnect => {
+            Event::Melody { id, .. } if reconnect => {
                 log::warn!("Melody {id} skipped, the connection is being reset");
                 continue;
             }
-            Event::Melody { id } => match fetch_melody(http, base, id) {
-                Ok(notes) => Music::Melody(notes),
+            Event::Melody { id, len } => match fetch_melody(http, base, id, len) {
+                Ok(steps) => Music::Melody(steps),
                 Err(e) => {
                     log::warn!("Melody {id} not loaded: {e:?}");
                     reconnect = true;
@@ -170,17 +175,56 @@ fn poll(
     })
 }
 
-fn fetch_melody(http: &mut EspHttpConnection, base: &str, id: u64) -> anyhow::Result<Vec<Note>> {
+/// Bytes per melody step: ms and MAX_VOICES Hz, u16 each.
+const STEP_BYTES: usize = 2 * (1 + MAX_VOICES);
+
+/// Download melody `id` of `len` steps, decoding it as it arrives. The memory is reserved up
+/// front without panicking, so a melody too big for the heap is skipped instead of rebooting the
+/// robot mid-balance.
+fn fetch_melody(
+    http: &mut EspHttpConnection,
+    base: &str,
+    id: u64,
+    len: usize,
+) -> anyhow::Result<Vec<Step>> {
+    anyhow::ensure!(
+        len <= MAX_MELODY_STEPS,
+        "{len} steps, at most {MAX_MELODY_STEPS}"
+    );
+    let mut steps: Vec<Step> = Vec::new();
+    steps
+        .try_reserve_exact(len)
+        .map_err(|_| anyhow::anyhow!("no memory for {len} steps"))?;
+
     let url = format!("{base}/melody/{id}");
-    let bytes = get(http, &url, "application/octet-stream", MAX_MELODY_NOTES * 4)?;
-    anyhow::ensure!(bytes.len() % 4 == 0, "melody of {} bytes", bytes.len());
-    Ok(bytes
-        .chunks_exact(4)
-        .map(|b| {
-            (
-                u16::from_le_bytes([b[0], b[1]]),
-                u16::from_le_bytes([b[2], b[3]]),
-            )
-        })
-        .collect())
+    let mut partial = [0u8; STEP_BYTES];
+    let mut filled = 0;
+    get_with(
+        http,
+        &url,
+        "application/octet-stream",
+        len * STEP_BYTES,
+        |bytes| {
+            for &b in bytes {
+                partial[filled] = b;
+                filled += 1;
+                if filled == STEP_BYTES {
+                    filled = 0;
+                    let word = |i: usize| u16::from_le_bytes([partial[2 * i], partial[2 * i + 1]]);
+                    let mut chord: Chord = [0; MAX_VOICES];
+                    for (v, hz) in chord.iter_mut().enumerate() {
+                        *hz = word(1 + v);
+                    }
+                    steps.push((word(0), music::chord(&chord)));
+                }
+            }
+            Ok(())
+        },
+    )?;
+    anyhow::ensure!(
+        filled == 0 && steps.len() == len,
+        "melody of {} steps and {filled} bytes, expected {len} steps",
+        steps.len()
+    );
+    Ok(steps)
 }

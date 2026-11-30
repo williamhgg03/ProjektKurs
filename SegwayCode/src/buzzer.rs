@@ -24,7 +24,8 @@
 // music. The other tunes wait until the music is idle (music.rs decides what sounds when).
 //
 // The tone is an LEDC PWM (timer 1, channel 2; the motors use timer 0) at 50 % duty, its
-// frequency set per note, so one note at a time. A broken buzzer only logs: it must never
+// frequency set per note, so one note at a time: chords are played as an arpeggio (music.rs,
+// PIANO_ARP_MS). A broken buzzer only logs: it must never
 // stop the robot.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -41,7 +42,7 @@ use esp_idf_svc::sys::EspError;
 
 use crate::config::{
     BUZZER_ALARM_REPEAT, BUZZER_ENABLED, BUZZER_LINK_LOST_MS, BUZZER_POLL, BUZZER_PRIORITY,
-    BUZZER_STACK, BUZZER_VOLUME, PIANO_IDLE_MS, PIANO_JITTER_MS, PIANO_MAX_NOTE_MS,
+    BUZZER_STACK, BUZZER_VOLUME, PIANO_ARP_MS, PIANO_IDLE_MS, PIANO_JITTER_MS, PIANO_MAX_NOTE_MS,
     PIANO_RESYNC_MS,
 };
 use crate::music::{Limits, Music, Note, Sequencer};
@@ -142,6 +143,7 @@ const LIMITS: Limits = Limits {
     max_note_ms: PIANO_MAX_NOTE_MS,
     resync_ms: PIANO_RESYNC_MS,
     idle_ms: PIANO_IDLE_MS,
+    arp_ms: PIANO_ARP_MS,
 };
 
 /// Start the buzzer thread on core 0, playing status tunes and the `music` from comm::sound.
@@ -194,8 +196,8 @@ fn run(mut player: Player, music: Receiver<Music>) {
         if listening {
             match music.recv_timeout(wait) {
                 Ok(m) => {
-                    if let Music::Melody(notes) = &m {
-                        log::info!("Buzzer: melody, {} notes", notes.len());
+                    if let Music::Melody(steps) = &m {
+                        log::info!("Buzzer: melody, {} steps", steps.len());
                     }
                     sequencer.music(m, now());
                 }

@@ -103,8 +103,12 @@ Volume, the repeat interval and a mute switch are under "Buzzer" in `config.rs`.
 
 The server's **/piano** page plays the buzzer from the browser:
 
-- **Keyboard:** on-screen keys, or the computer keyboard. The bottom row (`Z S X D C …`) is the lower octave, the top row (`Q 2 W 3 E …`) the upper one, and `-` / `=` shift the octave. One note sounds at a time: the last key pressed.
-- **Melody from an audio file:** the browser decodes an MP3 (or any format it plays) and follows its main pitch with YIN pitch detection (`server/static/pitch.js`), turning it into up to 4000 notes. You can preview it in the browser before sending it. A single melody line works well; with chords and drums it follows whatever is loudest.
+- **Keyboard:** on-screen keys, or the computer keyboard. The bottom row (`Z S X D C …`) is the lower octave, the top row (`Q 2 W 3 E …`) the upper one, and `-` / `=` shift the octave. Up to 3 keys sound together.
+- **Music from an audio file:** the browser decodes an MP3 (or any format it plays) and turns it into up to 4000 steps of up to 3 notes each. You can preview it in the browser before sending it. There are two methods:
+  - **Chords:** runs Spotify's Basic Pitch, loaded from the jsDelivr CDN, on the file in the browser, to find the notes of every instrument. At each moment it keeps the highest note (the melody), then the lowest (the bass), then the loudest of the rest, up to the chosen number of voices (`chordsFromNotes` in `server/static/pitch.js`).
+  - **Single voice:** follows only the main pitch with YIN pitch detection. It needs no download.
+
+The buzzer makes one tone at a time, so a chord plays as an arpeggio: its notes take turns, low to high, 20 ms each (`PIANO_ARP_MS`). That's the "chiptune" chord.
 
 The "net-sound" thread long-polls `/device/segway/sound` for the page's events and hands them to the buzzer thread. Each key press carries the page's own timestamp. The robot plays it at that time plus a fixed delay (the network delay plus 40 ms), so network jitter doesn't change the rhythm. A note left on for 10 s turns off.
 
@@ -166,13 +170,13 @@ The `kf_*` and `ref_*` fields are the controller's Kalman estimate (axle positio
 
 ```json
 {"seq": 5, "events": [
-  {"seq": 3, "kind": "note", "t_ms": 81234, "hz": 440},
+  {"seq": 3, "kind": "note", "t_ms": 81234, "hz": [262, 330, 392]},
   {"seq": 4, "kind": "melody", "id": 2, "len": 812},
   {"seq": 5, "kind": "stop"}]}
 ```
 
-- `note`: play `hz` from `t_ms` on (the page's clock); `hz` 0 is off.
-- `melody`: fetch **`GET /device/segway/melody/<id>`**, which returns `len` little-endian `u16` pairs (Hz, ms), with 0 Hz as a rest.
+- `note`: play the chord `hz` (up to 3 notes, low to high) from `t_ms` on (the page's clock); `[]` is off.
+- `melody`: fetch **`GET /device/segway/melody/<id>`**, which returns `len` steps of 8 bytes. Each is a little-endian `u16` for ms, then 3 `u16` Hz (0 = unused; all 0 is a rest).
 - `stop`: silence.
 
 Without `since`, or with one the server no longer has (robot or server restarted), the reply is the current seq and no events, so old notes are never replayed.

@@ -1,5 +1,8 @@
 // Piano: notes and melodies for the Segway's buzzer (firmware SegwayCode/src/buzzer.rs).
 //
+// Everything is in chords of up to MAX_VOICES notes, sorted low to high. The robot has one
+// buzzer, so it plays a chord as an arpeggio: it cycles through the notes every 20 ms.
+//
 // The /piano page sends note on/off events (live keyboard) and whole melodies (converted from an
 // audio file in the browser by static/pitch.js). Every event gets a sequence number; the robot
 // long-polls for the events after the last one it saw, so a quick tap (on and off within one
@@ -10,13 +13,14 @@
 //   GET  /piano                          the page
 //   GET  /piano/pitch.js                 melody extraction, also loadable by node for testing
 //   GET  /api/piano                      {seq, melody, robot_listening, robot_age_ms}
-//   POST /api/piano/note                 {hz, t_ms}, 0 = off. t_ms: the page's clock when the
-//                                        key was pressed (optional, else the server's)
-//   POST /api/piano/melody               {name, notes: [[hz, ms], ...]}
+//   POST /api/piano/note                 {hz: [..], t_ms}: the keys held now, [] = off. t_ms: the
+//                                        page's clock at the change (optional, else the server's)
+//   POST /api/piano/melody               {name, steps: [[ms, [hz, ..]], ...]}, [] = rest
 //   POST /api/piano/stop                 silence: stops a melody and the live note
 // Robot-facing:
 //   GET  /device/segway/sound?since=N    long-poll: {seq, events} after N (waits up to LONG_POLL)
-//   GET  /device/segway/melody/{id}      the melody as little-endian u16 pairs (hz, ms)
+//   GET  /device/segway/melody/{id}      the melody, 8 bytes per step: little-endian u16 ms and
+//                                        MAX_VOICES u16 Hz (0 = unused)
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,8 +35,12 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-/// Same limit as the firmware (MAX_MELODY_NOTES): 4 bytes each in the robot's RAM.
-pub const MAX_MELODY_NOTES: usize = 4000;
+/// Most notes sounding at once. Same as the firmware (music::MAX_VOICES).
+pub const MAX_VOICES: usize = 3;
+/// Notes sorted low to high, 0 = unused.
+pub type Chord = [u16; MAX_VOICES];
+/// Same limit as the firmware (MAX_MELODY_STEPS): 8 bytes each in the robot's RAM.
+pub const MAX_MELODY_STEPS: usize = 4000;
 /// Notes outside this range are rejected (0 Hz is a rest / note off). The robot's PWM can't go
 /// much below 80 Hz.
 const MIN_HZ: f64 = 80.0;
@@ -58,9 +66,9 @@ pub struct Event {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EventKind {
-    /// Live keyboard: play `hz` from now on (0 = off). `t_ms` is when the key was pressed, on
-    /// the page's clock (or the server's if the page didn't say).
-    Note { t_ms: u64, hz: u16 },
+    /// Live keyboard: play the chord `hz` from now on ([] = off). `t_ms` is when the keys
+    /// changed, on the page's clock (or the server's if the page didn't say).
+    Note { t_ms: u64, hz: Vec<u16> },
     /// A new melody to fetch from /device/segway/melody/{id} and play.
     Melody { id: u64, len: usize },
     /// Silence: stop the melody and the live note.
@@ -71,20 +79,21 @@ pub enum EventKind {
 pub struct Melody {
     pub id: u64,
     pub name: String,
-    /// (Hz, ms), 0 Hz = rest.
-    pub notes: Vec<(u16, u16)>,
+    /// (ms, chord), an empty chord is a rest.
+    pub steps: Vec<(u16, Chord)>,
 }
 
 impl Melody {
     fn duration_ms(&self) -> u64 {
-        self.notes.iter().map(|&(_, ms)| ms as u64).sum()
+        self.steps.iter().map(|&(ms, _)| ms as u64).sum()
     }
 
-    /// What the robot downloads: little-endian u16 pairs, 4 bytes per note.
+    /// What the robot downloads, 8 bytes per step: little-endian u16 ms, then the chord's
+    /// MAX_VOICES u16 Hz.
     pub fn to_bytes(&self) -> Vec<u8> {
-        self.notes
+        self.steps
             .iter()
-            .flat_map(|&(hz, ms)| [hz.to_le_bytes(), ms.to_le_bytes()].concat())
+            .flat_map(|(ms, chord)| std::iter::once(ms).chain(chord).flat_map(|v| v.to_le_bytes()))
             .collect()
     }
 }
@@ -170,19 +179,19 @@ impl PianoState {
         seq
     }
 
-    pub fn note(&self, hz: u16, t_ms: Option<u64>) -> u64 {
+    pub fn note(&self, chord: Chord, t_ms: Option<u64>) -> u64 {
         self.push(|inner| EventKind::Note {
             t_ms: t_ms.unwrap_or_else(|| inner.start.elapsed().as_millis() as u64),
-            hz,
+            hz: chord.into_iter().filter(|&hz| hz > 0).collect(),
         })
     }
 
-    pub fn melody(&self, name: String, notes: Vec<(u16, u16)>) -> u64 {
+    pub fn melody(&self, name: String, steps: Vec<(u16, Chord)>) -> u64 {
         self.push(|inner| {
             let id = inner.next_melody_id;
             inner.next_melody_id += 1;
-            let len = notes.len();
-            inner.melody = Some(Melody { id, name, notes });
+            let len = steps.len();
+            inner.melody = Some(Melody { id, name, steps });
             EventKind::Melody { id, len }
         })
     }
@@ -242,7 +251,7 @@ async fn pitch_js() -> impl IntoResponse {
 struct MelodyInfo {
     id: u64,
     name: String,
-    notes: usize,
+    steps: usize,
     duration_ms: u64,
 }
 
@@ -264,7 +273,7 @@ async fn get_status(State(state): State<PianoState>) -> Json<Status> {
         melody: inner.melody.as_ref().map(|m| MelodyInfo {
             id: m.id,
             name: m.name.clone(),
-            notes: m.notes.len(),
+            steps: m.steps.len(),
             duration_ms: m.duration_ms(),
         }),
         robot_listening: state.polling.load(Ordering::Relaxed) > 0
@@ -279,61 +288,73 @@ fn bad_request(msg: String) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, msg)
 }
 
-/// A note frequency from the page: 0 (off / rest) or MIN_HZ..=MAX_HZ, rounded to whole Hz.
+/// A note frequency from the page, MIN_HZ..=MAX_HZ, rounded to whole Hz.
 fn check_hz(hz: f64) -> Result<u16, String> {
-    if hz == 0.0 {
-        Ok(0)
-    } else if (MIN_HZ..=MAX_HZ).contains(&hz) {
+    if (MIN_HZ..=MAX_HZ).contains(&hz) {
         Ok(hz.round() as u16)
     } else {
-        Err(format!("{hz} Hz is not 0 or within {MIN_HZ}..={MAX_HZ}"))
+        Err(format!("{hz} Hz is not within {MIN_HZ}..={MAX_HZ}"))
     }
 }
 
-fn check_melody(notes: &[(f64, f64)]) -> Result<Vec<(u16, u16)>, String> {
-    if notes.is_empty() {
+/// Up to MAX_VOICES frequencies as a chord, sorted, without repeats.
+fn check_chord(hz: &[f64]) -> Result<Chord, String> {
+    if hz.len() > MAX_VOICES {
+        return Err(format!("{} notes at once, at most {MAX_VOICES}", hz.len()));
+    }
+    let mut notes = hz.iter().map(|&f| check_hz(f)).collect::<Result<Vec<_>, _>>()?;
+    notes.sort_unstable();
+    notes.dedup();
+    let mut chord = [0; MAX_VOICES];
+    chord[..notes.len()].copy_from_slice(&notes);
+    Ok(chord)
+}
+
+fn check_melody(steps: &[(f64, Vec<f64>)]) -> Result<Vec<(u16, Chord)>, String> {
+    if steps.is_empty() {
         return Err("the melody has no notes".into());
     }
-    if notes.len() > MAX_MELODY_NOTES {
-        return Err(format!("{} notes, at most {MAX_MELODY_NOTES}", notes.len()));
+    if steps.len() > MAX_MELODY_STEPS {
+        return Err(format!("{} steps, at most {MAX_MELODY_STEPS}", steps.len()));
     }
-    notes
+    steps
         .iter()
         .enumerate()
-        .map(|(i, &(hz, ms))| {
-            let hz = check_hz(hz).map_err(|e| format!("note {i}: {e}"))?;
-            if !(ms >= 1.0 && ms <= MAX_NOTE_MS as f64) {
-                return Err(format!("note {i}: {ms} ms is not within 1..={MAX_NOTE_MS}"));
+        .map(|(i, (ms, hz))| {
+            if !(*ms >= 1.0 && *ms <= MAX_NOTE_MS as f64) {
+                return Err(format!("step {i}: {ms} ms is not within 1..={MAX_NOTE_MS}"));
             }
-            Ok((hz, ms.round() as u16))
+            let chord = check_chord(hz).map_err(|e| format!("step {i}: {e}"))?;
+            Ok((ms.round() as u16, chord))
         })
         .collect()
 }
 
 #[derive(Deserialize)]
 struct NoteBody {
-    hz: f64,
+    /// The keys held now, [] = off.
+    hz: Vec<f64>,
     t_ms: Option<f64>,
 }
 
 async fn post_note(State(state): State<PianoState>, Json(body): Json<NoteBody>) -> ApiResult {
-    let hz = check_hz(body.hz).map_err(bad_request)?;
+    let chord = check_chord(&body.hz).map_err(bad_request)?;
     let t_ms = body.t_ms.filter(|t| t.is_finite() && *t >= 0.0).map(|t| t.round() as u64);
-    Ok(Json(state.note(hz, t_ms)))
+    Ok(Json(state.note(chord, t_ms)))
 }
 
 #[derive(Deserialize)]
 struct MelodyBody {
     #[serde(default)]
     name: String,
-    notes: Vec<(f64, f64)>,
+    steps: Vec<(f64, Vec<f64>)>,
 }
 
 async fn post_melody(State(state): State<PianoState>, Json(body): Json<MelodyBody>) -> ApiResult {
-    let notes = check_melody(&body.notes).map_err(bad_request)?;
+    let steps = check_melody(&body.steps).map_err(bad_request)?;
     let name: String = body.name.chars().take(MAX_NAME_CHARS).collect();
-    tracing::info!(name, notes = notes.len(), "piano melody");
-    Ok(Json(state.melody(name, notes)))
+    tracing::info!(name, steps = steps.len(), "piano melody");
+    Ok(Json(state.melody(name, steps)))
 }
 
 async fn post_stop(State(state): State<PianoState>) -> Json<u64> {
@@ -388,8 +409,8 @@ mod tests {
         assert_eq!(select(&ev, last, None), Selection::Fresh);
         assert_eq!(select(&ev, last, Some(0)), Selection::Wait);
 
-        state.note(440, None);
-        state.note(0, Some(5));
+        state.note([440, 0, 0], None);
+        state.note([0; 3], Some(5));
         state.stop();
         let (ev, last) = events(&state);
         assert_eq!(last, 3);
@@ -398,7 +419,7 @@ mod tests {
             panic!("expected events");
         };
         assert_eq!(after1.iter().map(|e| e.seq).collect::<Vec<_>>(), [2, 3]);
-        assert!(matches!(after1[0].kind, EventKind::Note { hz: 0, .. }));
+        assert!(matches!(&after1[0].kind, EventKind::Note { hz, .. } if hz.is_empty()));
         // All three from the start
         assert!(matches!(select(&ev, last, Some(0)), Selection::Events(v) if v.len() == 3));
         // The robot knows a newer seq than the server: the server restarted
@@ -411,7 +432,7 @@ mod tests {
     fn too_far_behind_starts_fresh() {
         let state = PianoState::new();
         for _ in 0..KEEP_EVENTS + 10 {
-            state.note(440, None);
+            state.note([440, 0, 0], None);
         }
         let (ev, last) = events(&state);
         assert_eq!(ev.len(), KEEP_EVENTS);
@@ -422,32 +443,45 @@ mod tests {
 
     #[test]
     fn note_validation() {
-        assert_eq!(check_hz(0.0), Ok(0));
         assert_eq!(check_hz(440.4), Ok(440));
-        assert!(check_hz(20.0).is_err());
+        assert!(check_hz(0.0).is_err());
         assert!(check_hz(79.0).is_err());
         assert!(check_hz(9000.0).is_err());
         assert!(check_hz(f64::NAN).is_err());
         assert!(check_hz(-440.0).is_err());
+        // Chords: sorted, repeats removed, padded with 0
+        assert_eq!(check_chord(&[]), Ok([0, 0, 0]));
+        assert_eq!(check_chord(&[659.3, 523.3, 659.3]), Ok([523, 659, 0]));
+        assert!(check_chord(&[262.0, 330.0, 392.0, 523.0]).is_err());
+        assert!(check_chord(&[262.0, 0.0]).is_err());
     }
 
     #[test]
     fn melody_validation() {
-        assert_eq!(check_melody(&[(440.0, 200.0), (0.0, 50.0)]), Ok(vec![(440, 200), (0, 50)]));
+        assert_eq!(
+            check_melody(&[(200.0, vec![440.0]), (50.0, vec![]), (300.0, vec![392.0, 262.0])]),
+            Ok(vec![(200, [440, 0, 0]), (50, [0, 0, 0]), (300, [262, 392, 0])])
+        );
         assert!(check_melody(&[]).is_err());
-        assert!(check_melody(&[(440.0, 0.0)]).is_err());
-        assert!(check_melody(&[(440.0, 20_000.0)]).is_err());
-        assert!(check_melody(&[(10.0, 100.0)]).is_err());
-        assert!(check_melody(&vec![(440.0, 100.0); MAX_MELODY_NOTES + 1]).is_err());
+        assert!(check_melody(&[(0.0, vec![440.0])]).is_err());
+        assert!(check_melody(&[(20_000.0, vec![440.0])]).is_err());
+        assert!(check_melody(&[(100.0, vec![10.0])]).is_err());
+        assert!(check_melody(&vec![(100.0, vec![440.0]); MAX_MELODY_STEPS + 1]).is_err());
     }
 
     #[test]
     fn melody_bytes_and_event() {
         let state = PianoState::new();
-        state.melody("test".into(), vec![(440, 200), (0, 1000)]);
+        state.melody("test".into(), vec![(200, [440, 0, 0]), (1000, [262, 330, 392])]);
         let inner = state.inner.lock().unwrap();
         let m = inner.melody.as_ref().unwrap();
-        assert_eq!(m.to_bytes(), [0xB8, 0x01, 0xC8, 0x00, 0x00, 0x00, 0xE8, 0x03]);
+        assert_eq!(
+            m.to_bytes(),
+            [
+                0xC8, 0x00, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x00, // 200 ms, 440 Hz
+                0xE8, 0x03, 0x06, 0x01, 0x4A, 0x01, 0x88, 0x01, // 1000 ms, 262 330 392 Hz
+            ]
+        );
         assert_eq!(m.duration_ms(), 1200);
         let json = serde_json::to_value(&inner.events[0]).unwrap();
         assert_eq!(json, serde_json::json!({"seq": 1, "kind": "melody", "id": 1, "len": 2}));
@@ -457,11 +491,11 @@ mod tests {
     fn note_event_json() {
         let e = Event {
             seq: 7,
-            kind: EventKind::Note { t_ms: 1234, hz: 440 },
+            kind: EventKind::Note { t_ms: 1234, hz: vec![440, 554] },
         };
         assert_eq!(
             serde_json::to_value(&e).unwrap(),
-            serde_json::json!({"seq": 7, "kind": "note", "t_ms": 1234, "hz": 440})
+            serde_json::json!({"seq": 7, "kind": "note", "t_ms": 1234, "hz": [440, 554]})
         );
         let stop = Event { seq: 8, kind: EventKind::Stop };
         assert_eq!(serde_json::to_value(&stop).unwrap(), serde_json::json!({"seq": 8, "kind": "stop"}));
