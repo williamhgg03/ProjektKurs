@@ -68,3 +68,19 @@ pub fn hit_test(x: u16, y: u16) -> Option<Direction> {
 /// by whoever waits on it.
 pub static BUTTON_SIGNAL: Signal<CriticalSectionRawMutex, Option<Direction>> = Signal::new();
 pub static DRIVE_SIGNAL: Signal<CriticalSectionRawMutex, Option<Direction>> = Signal::new();
+
+/// How far the commands get, shown as a dot in the middle of the screen so the
+/// controller can be diagnosed without a computer attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
+pub enum Link {
+    /// No Wi-Fi (or no IP address yet). Red.
+    NoWifi,
+    /// Wi-Fi is up but the server hasn't answered yet, or the last attempt
+    /// failed and it is reconnecting. Yellow.
+    NoServer,
+    /// The server accepted the last command. Green.
+    Ok,
+}
+
+/// Written by the Wi-Fi and drive tasks, read by the display task.
+pub static LINK_SIGNAL: Signal<CriticalSectionRawMutex, Link> = Signal::new();

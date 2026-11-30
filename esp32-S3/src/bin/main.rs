@@ -162,7 +162,8 @@ async fn main(spawner: Spawner) -> ! {
     let dns_client = DnsSocket::new(stack);
     let rx_buf = mk_static!([u8; drive::RX_BUF_SIZE], [0u8; drive::RX_BUF_SIZE]);
     spawner.spawn(
-        drive::drive_task(tcp_client, dns_client, rx_buf).expect("Failed to spawn drive task"),
+        drive::drive_task(stack, tcp_client, dns_client, rx_buf)
+            .expect("Failed to spawn drive task"),
     );
 
     loop {
@@ -180,9 +181,11 @@ async fn wifi_connection(mut controller: WifiController<'static>) {
                 info!("Wi-Fi connected: {:?}", info);
                 let _ = controller.wait_for_disconnect_async().await;
                 info!("Wi-Fi disconnected");
+                crate::controller::LINK_SIGNAL.signal(crate::controller::Link::NoWifi);
             }
             Err(error) => {
                 info!("Wi-Fi connection failed: {:?}", error);
+                crate::controller::LINK_SIGNAL.signal(crate::controller::Link::NoWifi);
             }
         }
 

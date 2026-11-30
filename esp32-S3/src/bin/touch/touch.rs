@@ -2,7 +2,7 @@
 //
 // The cst816s crate's `read_event` is not used: it reads the registers starting
 // at 0x01 into buffer[0] but then indexes the buffer by register number, so
-// every field is shifted by one byte. That turned the press/lift flags into 
+// every field is shifted by one byte. That turned the press/lift flags into
 // phantom presses and produced X/Y values far outside the
 // screen (presses landing on the right/bottom buttons).
 

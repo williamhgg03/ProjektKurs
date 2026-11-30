@@ -5,7 +5,7 @@ use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Circle, Line, PrimitiveStyle, Triangle};
 
-use crate::controller::{CENTER, Direction, SCREEN};
+use crate::controller::{CENTER, Direction, Link, SCREEN};
 
 const BACKGROUND: Rgb565 = Rgb565::BLACK;
 const BUTTON: Rgb565 = Rgb565::new(4, 10, 10);
@@ -75,5 +75,24 @@ where
     };
     Triangle::new(tip, base_l, base_r)
         .into_styled(PrimitiveStyle::with_fill(ARROW))
+        .draw(target)
+}
+
+/// Diameter of the link status dot in the middle of the screen. Smaller than
+/// the dead zone, so it never covers a button.
+const STATUS_DIAMETER: u32 = 24;
+
+/// Draw the link status dot: red = no Wi-Fi, yellow = no server, green = OK.
+pub fn draw_status<D>(target: &mut D, link: Link) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    let color = match link {
+        Link::NoWifi => Rgb565::RED,
+        Link::NoServer => Rgb565::YELLOW,
+        Link::Ok => Rgb565::GREEN,
+    };
+    Circle::with_center(Point::new(CENTER, CENTER), STATUS_DIAMETER)
+        .into_styled(PrimitiveStyle::with_fill(color))
         .draw(target)
 }

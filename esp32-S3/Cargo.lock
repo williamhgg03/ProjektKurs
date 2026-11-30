@@ -1445,6 +1445,7 @@ dependencies = [
  "display-interface",
  "display-interface-spi",
  "embassy-executor",
+ "embassy-futures",
  "embassy-net",
  "embassy-sync 0.7.2",
  "embassy-time",
