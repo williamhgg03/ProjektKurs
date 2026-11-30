@@ -1,7 +1,8 @@
-// The networking core (core 0): WiFi, setpoints in, telemetry out, piano notes in. Best effort:
+// The networking core (core 0): WiFi, setpoints in, telemetry out, piano notes and LED frames in. Best effort:
 // nothing here may stop the control loop, and nothing here may return or panic (that would
 // reboot the chip and drop the robot), so every error is logged and retried.
 
+pub mod leds;
 pub mod setpoints;
 pub mod sound;
 pub mod telemetry;

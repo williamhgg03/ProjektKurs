@@ -274,6 +274,20 @@ pub const PIANO_ARP_MS: u64 = 20;
 pub const MAX_MELODY_STEPS: usize = 4000;
 
 // ---------------------------------------------------------------------------------------------
+// LED strip (led.rs, comm::leds): WS2812 on A7, driven by the server's LED strip page
+// ---------------------------------------------------------------------------------------------
+
+/// false = the strip isn't driven (the thread isn't started).
+pub const LED_ENABLED: bool = true;
+/// The server holds the LED long-poll open for up to 25 s, so this must be longer.
+pub const LED_HTTP_TIMEOUT: Duration = Duration::from_secs(35);
+/// Largest frame accepted: the server's 1024 LEDs as JSON.
+pub const LED_MAX_BODY: usize = 32 * 1024;
+/// Mostly waiting on its long-poll, like the piano poller.
+pub const LED_PRIORITY: u8 = 3;
+pub const LED_STACK: usize = 8192;
+
+// ---------------------------------------------------------------------------------------------
 // Networking / telemetry
 // ---------------------------------------------------------------------------------------------
 
@@ -282,9 +296,13 @@ pub const TELEMETRY_DECIMATION: u32 = 4;
 /// 5 s of telemetry at 50 Hz, covers an upload that takes a while.
 pub const TELEMETRY_CHANNEL_CAP: usize = 256;
 pub const UPLOAD_INTERVAL: Duration = Duration::from_millis(250);
-/// Samples per POST, and how many unsent samples to keep while the server is unreachable.
-pub const MAX_BATCH: usize = 100;
-pub const MAX_PENDING: usize = 500;
+/// Samples per POST (12 arrive per UPLOAD_INTERVAL), and how many unsent samples to keep while
+/// the server is unreachable (5 s). The batch buffer is reserved once, MAX_BATCH x
+/// MAX_SAMPLE_JSON; a batch that doesn't fit is dropped rather than growing it.
+pub const MAX_BATCH: usize = 25;
+pub const MAX_PENDING: usize = 250;
+/// Room for one sample as JSON, bytes. A sample is about 900; this leaves room for long numbers.
+pub const MAX_SAMPLE_JSON: usize = 1400;
 /// How often the networking core logs the control loop's status summary.
 pub const STATUS_LOG_INTERVAL: Duration = Duration::from_secs(1);
 

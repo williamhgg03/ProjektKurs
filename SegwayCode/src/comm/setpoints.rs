@@ -52,6 +52,7 @@ pub fn run(mut wifi: Wifi, model: Model) -> ! {
     loop {
         if !wifi.is_connected().unwrap_or(false) {
             log::warn!("WiFi lost, reconnecting");
+            wifi::mark_down();
             if wifi_up {
                 buzzer::notify(Signal::WifiLost);
                 wifi_up = false;

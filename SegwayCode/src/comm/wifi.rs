@@ -1,5 +1,7 @@
 // WiFi station setup, from esp32-s3-testing/hello_esp32 (WPA2-Personal or WPA2-Enterprise).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use esp_idf_svc::sys::{self, esp};
 use esp_idf_svc::wifi::{AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi};
 
@@ -11,6 +13,19 @@ const WIFI_EAP_USERNAME: Option<&str> = option_env!("WIFI_EAP_USERNAME");
 const WIFI_EAP_IDENTITY: Option<&str> = option_env!("WIFI_EAP_IDENTITY");
 
 pub type Wifi = BlockingWifi<EspWifi<'static>>;
+
+/// Connected with an IP address. Set by `connect` and `mark_down` (comm::setpoints owns the
+/// WiFi), read by the other networking threads so they don't try the server without a network.
+static UP: AtomicBool = AtomicBool::new(false);
+
+pub fn is_up() -> bool {
+    UP.load(Ordering::Relaxed)
+}
+
+/// The connection dropped.
+pub fn mark_down() {
+    UP.store(false, Ordering::Relaxed);
+}
 
 /// Configure and start the radio. Fails only on bad configuration, so it runs once at boot.
 pub fn start(wifi: &mut Wifi) -> anyhow::Result<()> {
@@ -45,10 +60,12 @@ pub fn start(wifi: &mut Wifi) -> anyhow::Result<()> {
 
 /// Connect (or reconnect) and wait for an IP address.
 pub fn connect(wifi: &mut Wifi) -> anyhow::Result<()> {
+    mark_down();
     wifi.connect()?;
     wifi.wait_netif_up()?;
     let ip = wifi.wifi().sta_netif().get_ip_info()?;
     log::info!("WiFi connected, IP: {}", ip.ip);
+    UP.store(true, Ordering::Relaxed);
     Ok(())
 }
 

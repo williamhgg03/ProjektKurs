@@ -8,7 +8,8 @@
 //                                     logs the control status), buzzer ("buzzer" thread, a
 //                                     tune for boot, WiFi, server link and mode changes, and
 //                                     the /piano page's notes, which comm::sound ("net-sound")
-//                                     long-polls for)
+//                                     long-polls for), comm::leds ("net-led", the LED strip
+//                                     page's frames to the WS2812 strip)
 //   core 1  control, hard real time   control ("control" thread): MPU-6050 -> Kalman filter
 //                                     -> LQR -> TB6612, at the IMU's 200 Hz. Below it the
 //                                     "tof" thread reads the VL53L4CX; the control thread turns
@@ -22,6 +23,7 @@ mod buzzer;
 mod comm;
 mod config;
 mod control;
+mod led;
 mod music;
 mod rtos;
 mod shared;
@@ -93,6 +95,9 @@ fn main() -> anyhow::Result<()> {
         channel: peripherals.ledc.channel2,
         pin: pins.gpio3.into(), // Buzzer (A2)
     };
+    // WS2812 LED strip data (driven by the RMT peripheral). From a 3.3 V pin this usually works
+    // with a short wire; use a level shifter if the strip flickers
+    let led_pin = pins.gpio14.into(); // LED strip data (A7)
     // ============================================================================================
 
     // First, so the boot tune plays while everything else starts up
@@ -125,6 +130,9 @@ fn main() -> anyhow::Result<()> {
     comm::telemetry::spawn(telemetry_rx)?;
     if config::BUZZER_ENABLED {
         comm::sound::spawn(music_tx)?;
+    }
+    if config::LED_ENABLED {
+        comm::leds::spawn(led_pin)?;
     }
     comm::setpoints::run(wifi, model)
 }

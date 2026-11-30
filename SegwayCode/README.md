@@ -55,6 +55,7 @@ When the server link is lost, the robot **keeps balancing** in place with speed 
 | `components/vl53l4cx/` | ESP-IDF component that builds ST's VL53L4CX bare driver (STSW-IMG029, unmodified in `components/STSW-IMG029/`) and generates its bindings |
 | `src/comm/` | `wifi.rs`, `setpoints.rs` (long-poll in), `telemetry.rs` (batched POST out), `sound.rs` (piano notes in) |
 | `src/buzzer.rs` | Passive buzzer on A2 (GPIO3): a tune per event and the piano page's notes, on core 0 |
+| `src/led.rs`, `src/comm/leds.rs` | WS2812 LED strip on A7 (GPIO14): RMT driver, and the thread that long-polls the server's LED strip page |
 | `src/music.rs` | What the buzzer sounds when: status tunes, melodies, live notes and their timing (host-tested) |
 
 ## Controller
@@ -118,6 +119,17 @@ Fault and Fallen cut off the music. The other status tunes wait until the piano 
 rustc --edition 2024 --test src/music.rs -o /tmp/music && /tmp/music
 ```
 
+## LED strip
+
+A WS2812 strip with its data line on A7 (GPIO14) shows what the server's **LED strip** page sets (`/`): strip length, brightness, fill, rainbow or a hand-painted frame.
+
+- **Thread:** "net-led" on core 0 long-polls `GET /device/led` and writes each new frame. The control core is unchanged.
+- **Driver:** `src/led.rs` is the RMT driver from `esp32-s3-testing/hello_esp32` (with its "led fixing" bit timings). The RMT peripheral produces the waveform from a DMA buffer, so WiFi interrupts can't disturb it.
+- **Server unreachable:** the strip keeps its last frame.
+- **Memory:** an 8 KB thread stack and a 4 KB DMA buffer, plus about 30 bytes per LED while a frame is parsed.
+- **Wiring:** WS2812 data from a 3.3 V pin usually works over a short wire; use a level shifter if the strip flickers.
+- **Off switch:** `LED_ENABLED` in `config.rs`.
+
 ## Before the first run
 
 1. **Pins:** set the real GPIOs in the PIN BLOCK in `src/main.rs`. They are placeholders now.
@@ -131,6 +143,15 @@ rustc --edition 2024 --test src/music.rs -o /tmp/music && /tmp/music
 ## Build and flash
 
 Tool setup is the same as for `hello_esp32` (`cargo install espup ldproxy espflash`, then `espup install`).
+
+**Memory:** `sdkconfig.defaults` turns on the board's 8 MB PSRAM. Blocks over 16 KB go there, such as the telemetry batch buffer, melodies and LED frames. Thread stacks, DMA buffers and small allocations stay in internal RAM, so the control loop isn't affected. Without the PSRAM the internal RAM alone (~330 KB) ran out and the robot rebooted.
+
+**Telemetry memory is fixed** (`comm/telemetry.rs`):
+- the newest 250 samples are kept for upload, oldest dropped first
+- one 35 KB batch buffer is reserved at start and never grows; a batch that doesn't fit is dropped instead of crashing
+- nothing is uploaded until WiFi has an IP address
+
+The boot log should show the PSRAM in its `heap_init` lines.
 
 ```sh
 cargo build --release
@@ -165,6 +186,8 @@ cargo run --release     # flash and open the monitor
 The `tof_*` fields are the latest ToF measurement and repeat until the next one arrives; a new one has a new `tof_t_us`. `tof_x_m` is the horizontal distance from the wheel axle to the wall, and it is `null` unless `tof_result` is `valid`. Otherwise `tof_result` says why the measurement was rejected: `sensor_down`, `stale`, `no_target`, `status`, `sigma`, `signal`, `floor` (the floor may be in the beam at that range: about 1.1 m when upright, less when leaning forward), `pitch`, `pitch_spread` (the robot rotated during the measurement) or `jump` (needs a second measurement to confirm).
 
 The `kf_*` and `ref_*` fields are the controller's Kalman estimate (axle position since balancing started, speed, pitch relative to the trim, wall position in the same frame) and its reference. They are `null` while the robot isn't balancing.
+
+**`GET {SERVER_URL}/device/led[?since=<version>]`** is the LED strip long-poll. When `since` is the current version, the server waits up to 25 s. It returns `{"version": 7, "leds": [{"r": 128, "g": 32, "b": 0}, ...]}`: exactly the strip's length, with the brightness already applied.
 
 **`GET {SERVER_URL}/device/segway/sound[?since=<seq>]`** is the piano long-poll. When `since` is the latest seq, the server waits up to 10 s. It returns the events after `since`:
 
