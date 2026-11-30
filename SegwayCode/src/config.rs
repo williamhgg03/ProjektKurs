@@ -232,6 +232,25 @@ pub const TOF_PRIORITY: u8 = 10;
 pub const TOF_STACK: usize = 16384;
 pub const NET_TX_PRIORITY: u8 = 5;
 pub const NET_TX_STACK: usize = 8192;
+/// Below the networking threads: a late beep doesn't matter.
+pub const BUZZER_PRIORITY: u8 = 2;
+pub const BUZZER_STACK: usize = 4096;
+
+// ---------------------------------------------------------------------------------------------
+// Buzzer (buzzer.rs): passive piezo on core 0, a tune per event
+// ---------------------------------------------------------------------------------------------
+
+/// false = silent (the thread isn't started).
+pub const BUZZER_ENABLED: bool = true;
+/// PWM duty while a note sounds, 0..0.5. 0.5 (a square wave) is the loudest a piezo gets.
+pub const BUZZER_VOLUME: f32 = 0.5;
+/// How often the buzzer thread checks for new events.
+pub const BUZZER_POLL: Duration = Duration::from_millis(50);
+/// No exchange with the server for this long counts as lost (longer than LINK_TIMEOUT_MS so a
+/// slow request doesn't beep).
+pub const BUZZER_LINK_LOST_MS: u32 = 3000;
+/// Fallen and Fault repeat their tune this often until the mode changes.
+pub const BUZZER_ALARM_REPEAT: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------------------------------------
 // Networking / telemetry

@@ -54,6 +54,7 @@ When the server link is lost, the robot **keeps balancing** in place with speed 
 | `src/control/tof/` | VL53L4CX thread (`mod.rs`) and the Rust platform layer (I2C, delays) for ST's driver (`platform.rs`) |
 | `components/vl53l4cx/` | ESP-IDF component that builds ST's VL53L4CX bare driver (STSW-IMG029, unmodified in `components/STSW-IMG029/`) and generates its bindings |
 | `src/comm/` | `wifi.rs`, `setpoints.rs` (long-poll in), `telemetry.rs` (batched POST out) |
+| `src/buzzer.rs` | Passive buzzer on A2 (GPIO3): a tune per event, on core 0 |
 
 ## Controller
 
@@ -78,6 +79,24 @@ rustc --edition 2024 --test -O host_tests/controller.rs -o /tmp/controller && /t
 ```
 
 It covers balancing from 5°, position hold with and without the ToF, speed tracking, turning, and ±20–30 % model error. It also runs a grid of 3–7 ms sensor delay against motors 0.4–1.6x as strong and 0–3x the rotor inertia (`robust_to_motor_errors`), which is what the Kalman noise settings in `config::KF_NOISE` and the default LQR tuning were chosen with. A different controller plugs in as another `controller::Controller`, swapped in `control::run`.
+
+## Buzzer
+
+A passive piezo on A2 (GPIO3) plays a short tune for each event. The "buzzer" thread on core 0 owns it. It watches `SHARED.status` and `SHARED.link` for mode and link changes, and core 0 code adds events with `buzzer::notify`. The control core is unchanged.
+
+| Sound | Meaning |
+|---|---|
+| Rising four-note arpeggio | Booted |
+| Two short high beeps | Gyro calibrated, the robot may be moved |
+| Two notes up / down | WiFi connected / lost |
+| Three quick notes up / down | Server link up / lost (no exchange for 3 s) |
+| One medium beep | Armed: enabled, lift it upright to start |
+| Two quick high notes | Balancing |
+| One low beep | Disabled from the web page |
+| Slow falling "wah-wah", every 5 s | Fallen: lift it upright again |
+| High-low siren, every 5 s | Fault: IMU or motor failure, turn `enabled` off to clear |
+
+Volume, the repeat interval and a mute switch are under "Buzzer" in `config.rs`.
 
 ## Before the first run
 

@@ -15,6 +15,7 @@ use esp_idf_svc::http::Method;
 use esp_idf_svc::http::client::EspHttpConnection;
 
 use super::wifi::{self, Wifi};
+use crate::buzzer::{self, Signal};
 use super::{SERVER_URL, new_http};
 use crate::config::{LONG_POLL_TIMEOUT, RETRY_DELAY};
 use crate::control::lqr::{self, Gains, Tuning};
@@ -40,6 +41,8 @@ pub fn run(mut wifi: Wifi, model: Model) -> ! {
         log::error!("WiFi connect failed, retrying: {e:?}");
         thread::sleep(RETRY_DELAY);
     }
+    buzzer::notify(Signal::WifiUp);
+    let mut wifi_up = true;
 
     let url = format!("{SERVER_URL}/device/segway");
     let mut http: Option<EspHttpConnection> = None;
@@ -50,12 +53,20 @@ pub fn run(mut wifi: Wifi, model: Model) -> ! {
     loop {
         if !wifi.is_connected().unwrap_or(false) {
             log::warn!("WiFi lost, reconnecting");
+            if wifi_up {
+                buzzer::notify(Signal::WifiLost);
+                wifi_up = false;
+            }
             http = None;
             if let Err(e) = wifi::connect(&mut wifi) {
                 log::error!("Reconnect failed: {e:?}");
                 thread::sleep(RETRY_DELAY);
                 continue;
             }
+        }
+        if !wifi_up {
+            buzzer::notify(Signal::WifiUp);
+            wifi_up = true;
         }
 
         let conn = match &mut http {

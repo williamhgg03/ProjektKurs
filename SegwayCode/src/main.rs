@@ -5,7 +5,8 @@
 //   core 0  networking, best effort   WiFi + lwIP (ESP-IDF), comm::setpoints (this main thread,
 //                                     long-polls the server and designs the LQR gains),
 //                                     comm::telemetry ("net-tx" thread, uploads samples and
-//                                     logs the control status)
+//                                     logs the control status), buzzer ("buzzer" thread, a
+//                                     tune for boot, WiFi, server link and mode changes)
 //   core 1  control, hard real time   control ("control" thread): MPU-6050 -> Kalman filter
 //                                     -> LQR -> TB6612, at the IMU's 200 Hz. Below it the
 //                                     "tof" thread reads the VL53L4CX; the control thread turns
@@ -15,6 +16,7 @@
 // telemetry channel, all non-blocking on the control side. sdkconfig.defaults keeps the ESP-IDF
 // system tasks off core 1.
 
+mod buzzer;
 mod comm;
 mod config;
 mod control;
@@ -28,6 +30,7 @@ use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::wifi::{BlockingWifi, EspWifi};
 
+use crate::buzzer::{BuzzerHw, Signal};
 use crate::control::ControlHw;
 use crate::control::lqr::Tuning;
 use crate::control::model::Model;
@@ -79,7 +82,19 @@ fn main() -> anyhow::Result<()> {
         int: pins.gpio5.into(),    // VL53L4CX GPIO1 (D2)
         xshut: pins.gpio17.into(), // VL53L4CX XSHUT (D8)
     };
+    // Passive buzzer, + to the pin, - to GND (a series resistor of ~100 Ω is kind to the pin).
+    // GPIO3 is a strapping pin only for JTAG source selection, which needs an eFuse burned, so
+    // it is free to drive
+    let buzzer_hw = BuzzerHw {
+        timer: peripherals.ledc.timer1,
+        channel: peripherals.ledc.channel2,
+        pin: pins.gpio3.into(), // Buzzer (A2)
+    };
     // ============================================================================================
+
+    // First, so the boot tune plays while everything else starts up
+    buzzer::spawn(buzzer_hw);
+    buzzer::notify(Signal::Boot);
 
     // Everything that can fail on bad configuration happens before the control thread starts,
     // so an error here reboots before the motors were ever enabled
