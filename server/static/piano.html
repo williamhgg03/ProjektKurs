@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Segway Piano</title>
+<style>
+  :root {
+    --bg: #14161a; --panel: #1d2026; --border: #2d313a;
+    --text: #e6e8eb; --muted: #8b919c; --accent: #4f8cff; --danger: #e5484d; --ok: #3dd68c;
+    --white-key: #e9eaec; --white-key-text: #5b616b; --black-key: #0d0e10;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 16px; background: var(--bg); color: var(--text);
+    font: 14px/1.5 system-ui, sans-serif;
+  }
+  main { max-width: 900px; margin: 0 auto; display: grid; gap: 16px; }
+  h1 { margin: 0; font-size: 20px; }
+  h2 { margin: 0 0 12px; font-size: 13px; font-weight: 600; color: var(--muted);
+       text-transform: uppercase; letter-spacing: .05em; }
+  nav { display: flex; gap: 4px; }
+  nav a { color: var(--muted); text-decoration: none; padding: 4px 10px; border: 1px solid transparent; border-radius: 6px; }
+  nav a:hover { color: var(--text); }
+  nav a[aria-current] { color: var(--text); background: var(--panel); border-color: var(--border); }
+  header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+  #status { color: var(--muted); font-size: 13px; }
+  #status.ok::before { content: "● "; color: var(--ok); }
+  #status.bad::before { content: "● "; color: var(--danger); }
+  section { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+  .head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  label { display: flex; gap: 8px; align-items: center; color: var(--muted); }
+  input, button, select {
+    font: inherit; color: var(--text); background: var(--bg);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px;
+  }
+  input[type=number] { width: 80px; }
+  input[type=file] { max-width: 100%; }
+  button { cursor: pointer; user-select: none; }
+  button:hover { border-color: var(--muted); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.stop { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+  output { min-width: 32px; text-align: center; font-variant-numeric: tabular-nums; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  #playing { font-size: 20px; font-variant-numeric: tabular-nums; min-width: 4ch; }
+  #error { color: var(--danger); font-size: 13px; min-height: 1.5em; }
+
+  /* Keyboard: 17 white keys, black keys on top. Scrolls sideways on narrow screens. */
+  .kb-wrap { overflow-x: auto; margin-top: 12px; }
+  .keyboard { position: relative; display: flex; height: 170px; min-width: 578px; touch-action: none; user-select: none; }
+  .key { position: relative; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 8px;
+         font-size: 12px; cursor: pointer; }
+  .key.white { flex: 1 1 0; background: var(--white-key); color: var(--white-key-text);
+               border: 1px solid var(--border); border-radius: 0 0 6px 6px; }
+  .key.black { position: absolute; top: 0; height: 60%; z-index: 1; background: var(--black-key); color: var(--muted);
+               border: 1px solid var(--border); border-radius: 0 0 5px 5px; }
+  .key.held.white { background: #c9d6f0; }
+  .key.held.black { background: #2a3a5c; }
+  .key.sounding.white { background: var(--accent); color: #fff; }
+  .key.sounding.black { background: var(--accent); color: #fff; }
+  .key .name { position: absolute; top: 6px; left: 0; right: 0; text-align: center; font-size: 10px; opacity: .6; }
+
+  canvas { display: block; width: 100%; height: 140px; background: var(--bg); border-radius: 6px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <nav><a href="/">LED strip</a><a href="/segway">Segway</a><a href="/piano" aria-current="page">Piano</a></nav>
+  <header>
+    <h1>Piano</h1>
+    <span id="status">connecting…</span>
+  </header>
+
+  <section>
+    <div class="head">
+      <h2>Keyboard</h2>
+      <span id="playing">–</span>
+    </div>
+    <div class="row">
+      <label>Octave <button id="octDown" title="Octave down (-)">−</button><output id="octave"></output><button id="octUp" title="Octave up (=)">+</button></label>
+      <label><input id="local" type="checkbox"> Also play here</label>
+      <button id="silence" class="stop">Stop sound</button>
+    </div>
+    <div class="kb-wrap"><div id="keyboard" class="keyboard"></div></div>
+    <div class="note">Play with the mouse, touch or the computer keyboard: the bottom row (Z S X D C …) is the lower
+      octave, the top row (Q 2 W 3 E …) the upper one, - and = shift the octave. The robot has a single buzzer, so
+      one note sounds at a time: the last key pressed, and releasing it goes back to a key still held. Notes reach
+      the robot after a network round trip, but keep the rhythm they were played in.</div>
+  </section>
+
+  <section>
+    <h2>Melody from an audio file</h2>
+    <div class="row">
+      <input id="file" type="file" accept="audio/*,.mp3">
+      <label>Octave shift <select id="shift">
+        <option value="-2">−2</option><option value="-1">−1</option><option value="0" selected>0</option>
+        <option value="1">+1</option><option value="2">+2</option>
+      </select></label>
+      <label>Shortest note <input id="minNote" type="number" min="20" max="500" step="10" value="60"> ms</label>
+      <button id="convert" class="primary">Convert</button>
+    </div>
+    <div id="convInfo" class="note"></div>
+    <canvas id="roll"></canvas>
+    <div class="row" style="margin-top: 12px">
+      <button id="preview" disabled>Preview here</button>
+      <button id="play" class="primary" disabled>Play on robot</button>
+      <button id="stopRobot">Stop robot</button>
+    </div>
+    <div id="melodyInfo" class="note"></div>
+    <div class="note">The browser decodes the file (MP3 or any format it can play) and follows its main pitch, turning
+      it into notes for the buzzer. A single melody line (singing, whistling, a solo instrument) works well; with
+      chords and drums it follows whatever is loudest. Notes are moved by octaves into the range the buzzer plays
+      well (130–4000 Hz). At most 4000 notes.</div>
+  </section>
+
+  <div id="error"></div>
+</main>
+
+<script src="/piano/pitch.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+
+// ---------------------------------------------------------------------------------------------
+// Server
+
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(await res.text() || res.statusText);
+  return res.json();
+}
+
+function showError(e) {
+  $('error').textContent = e ? e.message || String(e) : '';
+}
+
+// Notes go out one after another so they can't overtake each other on parallel connections
+let chain = Promise.resolve();
+function sendNote(hz) {
+  const body = { hz, t_ms: Math.round(performance.now()) };
+  chain = chain.then(() => api('POST', '/api/piano/note', body)).then(() => showError(null), showError);
+}
+
+function stopRobot() {
+  chain = chain.then(() => api('POST', '/api/piano/stop')).then(() => showError(null), showError);
+}
+
+async function pollStatus() {
+  try {
+    const s = await api('GET', '/api/piano');
+    const status = $('status');
+    status.className = s.robot_listening ? 'ok' : 'bad';
+    status.textContent = s.robot_listening ? 'robot listening'
+      : s.robot_age_ms == null ? 'robot not connected' : `robot last seen ${Math.round(s.robot_age_ms / 1000)} s ago`;
+    $('melodyInfo').textContent = s.melody
+      ? `Last sent to the robot: ${s.melody.name || 'melody'}, ${s.melody.notes} notes, ${fmtTime(s.melody.duration_ms)}`
+      : '';
+  } catch (e) {
+    $('status').className = 'bad';
+    $('status').textContent = 'server unreachable';
+  }
+}
+
+function fmtTime(ms) {
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sound in the browser (optional echo of the keyboard, and the melody preview)
+
+let audio = null;
+function localTone(hz) {
+  if (!$('local').checked && !audio) return;
+  if (!audio) {
+    const ctx = new AudioContext();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    gain.gain.value = 0;
+    osc.connect(gain).connect(ctx.destination);
+    osc.start();
+    audio = { ctx, osc, gain };
+  }
+  const { ctx, osc, gain } = audio;
+  if (hz && $('local').checked) {
+    osc.frequency.setValueAtTime(hz, ctx.currentTime);
+    gain.gain.setTargetAtTime(0.05, ctx.currentTime, 0.003);
+  } else {
+    gain.gain.setTargetAtTime(0, ctx.currentTime, 0.005);
+  }
+}
+
+let preview = null;
+function stopPreview() {
+  if (preview) preview.close();
+  preview = null;
+  $('preview').textContent = 'Preview here';
+}
+
+function startPreview(notes) {
+  stopPreview();
+  const ctx = new AudioContext();
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'square';
+  gain.gain.value = 0;
+  osc.connect(gain).connect(ctx.destination);
+  let t = ctx.currentTime + 0.05;
+  for (const [hz, ms] of notes) {
+    if (hz) {
+      osc.frequency.setValueAtTime(hz, t);
+      gain.gain.setValueAtTime(0.05, t);
+    } else {
+      gain.gain.setValueAtTime(0, t);
+    }
+    t += ms / 1000;
+  }
+  gain.gain.setValueAtTime(0, t);
+  osc.start();
+  osc.stop(t + 0.05);
+  osc.onended = () => { if (preview === ctx) stopPreview(); };
+  preview = ctx;
+  $('preview').textContent = 'Stop preview';
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keyboard
+
+// Physical key (layout independent) -> semitones above the lowest C on screen
+const KEYS = {
+  KeyZ: 0, KeyS: 1, KeyX: 2, KeyD: 3, KeyC: 4, KeyV: 5, KeyG: 6, KeyB: 7, KeyH: 8, KeyN: 9, KeyJ: 10, KeyM: 11,
+  Comma: 12, KeyL: 13, Period: 14, Semicolon: 15, Slash: 16,
+  KeyQ: 12, Digit2: 13, KeyW: 14, Digit3: 15, KeyE: 16, KeyR: 17, Digit5: 18, KeyT: 19, Digit6: 20, KeyY: 21,
+  Digit7: 22, KeyU: 23, KeyI: 24, Digit9: 25, KeyO: 26, Digit0: 27, KeyP: 28,
+};
+const KEY_COUNT = 29; // C to E two octaves up
+const WHITE = [0, 2, 4, 5, 7, 9, 11];
+const isWhite = semi => WHITE.includes(semi % 12);
+const MIN_OCTAVE = 3, MAX_OCTAVE = 6; // the robot's PWM goes down to about 80 Hz (C3 = 131 Hz)
+
+let octave = 4;
+const held = [];      // [{src, semi}], newest last
+let sounding = null;  // semitone playing now, null = silent
+
+function keyLabel(code) {
+  return code.replace(/^Key|^Digit/, '')
+    .replace('Comma', ',').replace('Period', '.').replace('Semicolon', ';').replace('Slash', '/');
+}
+
+function buildKeyboard() {
+  const kb = $('keyboard');
+  const labels = {};
+  for (const [code, semi] of Object.entries(KEYS)) (labels[semi] ||= []).push(keyLabel(code));
+  const whites = [...Array(KEY_COUNT).keys()].filter(isWhite).length;
+  let whiteIndex = 0;
+  for (let semi = 0; semi < KEY_COUNT; semi++) {
+    const el = document.createElement('div');
+    el.className = 'key ' + (isWhite(semi) ? 'white' : 'black');
+    el.dataset.semi = semi;
+    el.innerHTML = `<span class="name"></span><span>${(labels[semi] || []).join(' ')}</span>`;
+    if (isWhite(semi)) {
+      whiteIndex++;
+    } else {
+      const w = 100 / whites;
+      el.style.left = `${whiteIndex * w - w * 0.3}%`;
+      el.style.width = `${w * 0.6}%`;
+    }
+    el.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      press('p' + e.pointerId, semi);
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      el.addEventListener(ev, e => release('p' + e.pointerId));
+    }
+    kb.appendChild(el);
+  }
+  showOctave();
+}
+
+const midiOf = semi => 12 * (octave + 1) + semi;
+const hzOf = semi => Math.round(Pitch.midiToHz(midiOf(semi)));
+
+function showOctave() {
+  $('octave').textContent = `C${octave}`;
+  for (const el of $('keyboard').children) {
+    el.querySelector('.name').textContent = Pitch.noteName(midiOf(+el.dataset.semi));
+  }
+}
+
+function press(src, semi) {
+  if (held.some(h => h.src === src)) return;
+  held.push({ src, semi });
+  update();
+}
+
+function release(src) {
+  const i = held.findIndex(h => h.src === src);
+  if (i < 0) return;
+  held.splice(i, 1);
+  update();
+}
+
+function releaseAll() {
+  held.length = 0;
+  update();
+}
+
+function update() {
+  const target = held.length ? held[held.length - 1].semi : null;
+  for (const el of $('keyboard').children) {
+    const semi = +el.dataset.semi;
+    el.classList.toggle('held', held.some(h => h.semi === semi));
+    el.classList.toggle('sounding', semi === target);
+  }
+  if (target === sounding) return;
+  sounding = target;
+  const hz = target === null ? 0 : hzOf(target);
+  $('playing').textContent = target === null ? '–' : Pitch.noteName(midiOf(target));
+  sendNote(hz);
+  localTone(hz);
+}
+
+function shiftOctave(by) {
+  const next = Math.min(MAX_OCTAVE, Math.max(MIN_OCTAVE, octave + by));
+  if (next === octave) return;
+  releaseAll();
+  octave = next;
+  showOctave();
+}
+
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code === 'Minus' || e.code === 'Equal') {
+    e.preventDefault();
+    if (!e.repeat) shiftOctave(e.code === 'Minus' ? -1 : 1);
+    return;
+  }
+  const semi = KEYS[e.code];
+  if (semi === undefined) return;
+  e.preventDefault();
+  if (!e.repeat) press(e.code, semi);
+});
+document.addEventListener('keyup', e => release(e.code));
+window.addEventListener('blur', releaseAll);
+
+$('octDown').addEventListener('click', () => shiftOctave(-1));
+$('octUp').addEventListener('click', () => shiftOctave(1));
+$('local').addEventListener('change', () => localTone(sounding === null ? 0 : hzOf(sounding)));
+$('silence').addEventListener('click', () => {
+  releaseAll();
+  stopPreview();
+  stopRobot();
+});
+
+// ---------------------------------------------------------------------------------------------
+// Melody from a file
+
+const RATE = 11025; // what Pitch.melodyFromSamples is tuned for
+let melody = null;  // {name, notes}
+
+async function decode(file) {
+  const data = await file.arrayBuffer();
+  // decodeAudioData resamples to the context's rate
+  const buf = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(data);
+  const mono = new Float32Array(buf.length);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const ch = buf.getChannelData(c);
+    for (let i = 0; i < ch.length; i++) mono[i] += ch[i] / buf.numberOfChannels;
+  }
+  return mono;
+}
+
+async function convert() {
+  const file = $('file').files[0];
+  if (!file) {
+    showError(new Error('Choose an audio file first'));
+    return;
+  }
+  showError(null);
+  stopPreview();
+  $('convert').disabled = $('preview').disabled = $('play').disabled = true;
+  const info = $('convInfo');
+  try {
+    info.textContent = 'Decoding…';
+    const samples = await decode(file);
+    const options = { octaveShift: +$('shift').value, minNoteMs: +$('minNote').value || 60 };
+    const result = await Pitch.melodyFromSamples(samples, RATE, options, async f => {
+      info.textContent = `Finding notes… ${Math.round(f * 100)} %`;
+      await new Promise(r => setTimeout(r));
+    });
+    if (!result.notes.length) throw new Error('No notes found: the file may be silent or have no clear pitch');
+    melody = { name: file.name, notes: result.notes };
+    const ms = result.notes.reduce((sum, [, d]) => sum + d, 0);
+    info.textContent = `${file.name}: ${result.notes.filter(([hz]) => hz).length} notes, ${fmtTime(ms)}`
+      + (result.truncated ? ' (cut off at 4000 notes)' : '');
+    drawRoll(result.notes);
+    $('preview').disabled = $('play').disabled = false;
+  } catch (e) {
+    info.textContent = '';
+    showError(e);
+  } finally {
+    $('convert').disabled = false;
+  }
+}
+
+// Piano roll: time across, pitch up
+function drawRoll(notes) {
+  const canvas = $('roll');
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (!notes || !notes.length) return;
+
+  const midis = notes.filter(([hz]) => hz).map(([hz]) => Pitch.hzToMidi(hz));
+  const lo = Math.floor(Math.min(...midis)) - 1, hi = Math.ceil(Math.max(...midis)) + 1;
+  const total = notes.reduce((sum, [, ms]) => sum + ms, 0);
+  const css = getComputedStyle(document.documentElement);
+  ctx.fillStyle = css.getPropertyValue('--accent').trim();
+  let t = 0;
+  for (const [hz, ms] of notes) {
+    if (hz) {
+      const m = Pitch.hzToMidi(hz);
+      const y = h - ((m - lo) / (hi - lo)) * h;
+      ctx.fillRect((t / total) * w, y - 2, Math.max(1, (ms / total) * w), 4);
+    }
+    t += ms;
+  }
+  ctx.fillStyle = css.getPropertyValue('--muted').trim();
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.fillText(Pitch.noteName(hi), 4, 12);
+  ctx.fillText(Pitch.noteName(lo), 4, h - 4);
+}
+
+$('convert').addEventListener('click', convert);
+$('preview').addEventListener('click', () => preview ? stopPreview() : melody && startPreview(melody.notes));
+$('play').addEventListener('click', async () => {
+  if (!melody) return;
+  try {
+    await api('POST', '/api/piano/melody', melody);
+    showError(null);
+    pollStatus();
+  } catch (e) {
+    showError(e);
+  }
+});
+$('stopRobot').addEventListener('click', stopRobot);
+window.addEventListener('resize', () => drawRoll(melody && melody.notes));
+
+buildKeyboard();
+pollStatus();
+setInterval(pollStatus, 1000);
+</script>
+</body>
+</html>

@@ -232,9 +232,12 @@ pub const TOF_PRIORITY: u8 = 10;
 pub const TOF_STACK: usize = 16384;
 pub const NET_TX_PRIORITY: u8 = 5;
 pub const NET_TX_STACK: usize = 8192;
-/// Below the networking threads: a late beep doesn't matter.
-pub const BUZZER_PRIORITY: u8 = 2;
+/// Below the networking threads, above the piano poller: it keeps the notes' rhythm.
+pub const BUZZER_PRIORITY: u8 = 4;
 pub const BUZZER_STACK: usize = 4096;
+/// Piano poller (comm::sound), mostly waiting on its long-poll.
+pub const SOUND_PRIORITY: u8 = 3;
+pub const SOUND_STACK: usize = 8192;
 
 // ---------------------------------------------------------------------------------------------
 // Buzzer (buzzer.rs): passive piezo on core 0, a tune per event
@@ -251,6 +254,21 @@ pub const BUZZER_POLL: Duration = Duration::from_millis(50);
 pub const BUZZER_LINK_LOST_MS: u32 = 3000;
 /// Fallen and Fault repeat their tune this often until the mode changes.
 pub const BUZZER_ALARM_REPEAT: Duration = Duration::from_secs(5);
+
+// Piano (comm::sound -> music.rs): notes and melodies from the server's /piano page
+/// Piano events waiting for the buzzer thread.
+pub const MUSIC_CHANNEL_CAP: usize = 32;
+/// Live notes are delayed this much beyond their network delay, so jitter doesn't change the
+/// rhythm they were played in, ms.
+pub const PIANO_JITTER_MS: u64 = 40;
+/// After this much quiet the live timing starts over (a slower or faster network), ms.
+pub const PIANO_RESYNC_MS: u64 = 2000;
+/// A live note left on this long turns off (a page closed mid-note), ms.
+pub const PIANO_MAX_NOTE_MS: u64 = 10_000;
+/// Status tunes wait until the piano has been quiet this long, ms.
+pub const PIANO_IDLE_MS: u64 = 1000;
+/// Longest melody, 4 bytes per note in RAM. The server has the same limit.
+pub const MAX_MELODY_NOTES: usize = 4000;
 
 // ---------------------------------------------------------------------------------------------
 // Networking / telemetry

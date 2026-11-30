@@ -1,4 +1,5 @@
 mod led;
+mod piano;
 mod routes;
 mod segway;
 mod segway_routes;
@@ -36,7 +37,9 @@ async fn main() {
     let segway = SegwayState::new(settings_path, telemetry);
     segway_routes::spawn_drive_deadman(segway.clone());
 
-    let app = routes::router(state).merge(segway_routes::router(segway));
+    let app = routes::router(state)
+        .merge(segway_routes::router(segway))
+        .merge(piano::router(piano::PianoState::new()));
 
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,

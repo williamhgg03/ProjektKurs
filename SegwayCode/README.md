@@ -53,8 +53,9 @@ When the server link is lost, the robot **keeps balancing** in place with speed 
 | `host_tests/` | Host tests for the controller against a nonlinear simulation of the robot (see below) |
 | `src/control/tof/` | VL53L4CX thread (`mod.rs`) and the Rust platform layer (I2C, delays) for ST's driver (`platform.rs`) |
 | `components/vl53l4cx/` | ESP-IDF component that builds ST's VL53L4CX bare driver (STSW-IMG029, unmodified in `components/STSW-IMG029/`) and generates its bindings |
-| `src/comm/` | `wifi.rs`, `setpoints.rs` (long-poll in), `telemetry.rs` (batched POST out) |
-| `src/buzzer.rs` | Passive buzzer on A2 (GPIO3): a tune per event, on core 0 |
+| `src/comm/` | `wifi.rs`, `setpoints.rs` (long-poll in), `telemetry.rs` (batched POST out), `sound.rs` (piano notes in) |
+| `src/buzzer.rs` | Passive buzzer on A2 (GPIO3): a tune per event and the piano page's notes, on core 0 |
+| `src/music.rs` | What the buzzer sounds when: status tunes, melodies, live notes and their timing (host-tested) |
 
 ## Controller
 
@@ -97,6 +98,21 @@ A passive piezo on A2 (GPIO3) plays a short tune for each event. The "buzzer" th
 | High-low siren, every 5 s | Fault: IMU or motor failure, turn `enabled` off to clear |
 
 Volume, the repeat interval and a mute switch are under "Buzzer" in `config.rs`.
+
+### Piano
+
+The server's **/piano** page plays the buzzer from the browser:
+
+- **Keyboard:** on-screen keys, or the computer keyboard. The bottom row (`Z S X D C …`) is the lower octave, the top row (`Q 2 W 3 E …`) the upper one, and `-` / `=` shift the octave. One note sounds at a time: the last key pressed.
+- **Melody from an audio file:** the browser decodes an MP3 (or any format it plays) and follows its main pitch with YIN pitch detection (`server/static/pitch.js`), turning it into up to 4000 notes. You can preview it in the browser before sending it. A single melody line works well; with chords and drums it follows whatever is loudest.
+
+The "net-sound" thread long-polls `/device/segway/sound` for the page's events and hands them to the buzzer thread. Each key press carries the page's own timestamp. The robot plays it at that time plus a fixed delay (the network delay plus 40 ms), so network jitter doesn't change the rhythm. A note left on for 10 s turns off.
+
+Fault and Fallen cut off the music. The other status tunes wait until the piano has been quiet for 1 s.
+
+```sh
+rustc --edition 2024 --test src/music.rs -o /tmp/music && /tmp/music
+```
 
 ## Before the first run
 
@@ -145,3 +161,18 @@ cargo run --release     # flash and open the monitor
 The `tof_*` fields are the latest ToF measurement and repeat until the next one arrives; a new one has a new `tof_t_us`. `tof_x_m` is the horizontal distance from the wheel axle to the wall, and it is `null` unless `tof_result` is `valid`. Otherwise `tof_result` says why the measurement was rejected: `sensor_down`, `stale`, `no_target`, `status`, `sigma`, `signal`, `floor` (the floor may be in the beam at that range: about 1.1 m when upright, less when leaning forward), `pitch`, `pitch_spread` (the robot rotated during the measurement) or `jump` (needs a second measurement to confirm).
 
 The `kf_*` and `ref_*` fields are the controller's Kalman estimate (axle position since balancing started, speed, pitch relative to the trim, wall position in the same frame) and its reference. They are `null` while the robot isn't balancing.
+
+**`GET {SERVER_URL}/device/segway/sound[?since=<seq>]`** is the piano long-poll. When `since` is the latest seq, the server waits up to 10 s. It returns the events after `since`:
+
+```json
+{"seq": 5, "events": [
+  {"seq": 3, "kind": "note", "t_ms": 81234, "hz": 440},
+  {"seq": 4, "kind": "melody", "id": 2, "len": 812},
+  {"seq": 5, "kind": "stop"}]}
+```
+
+- `note`: play `hz` from `t_ms` on (the page's clock); `hz` 0 is off.
+- `melody`: fetch **`GET /device/segway/melody/<id>`**, which returns `len` little-endian `u16` pairs (Hz, ms), with 0 Hz as a rest.
+- `stop`: silence.
+
+Without `since`, or with one the server no longer has (robot or server restarted), the reply is the current seq and no events, so old notes are never replayed.

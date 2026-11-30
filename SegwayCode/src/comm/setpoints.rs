@@ -11,12 +11,11 @@ use std::thread;
 use std::time::Instant;
 
 use esp_idf_svc::hal::cpu;
-use esp_idf_svc::http::Method;
 use esp_idf_svc::http::client::EspHttpConnection;
 
 use super::wifi::{self, Wifi};
+use super::{SERVER_URL, get, new_http};
 use crate::buzzer::{self, Signal};
-use super::{SERVER_URL, new_http};
 use crate::config::{LONG_POLL_TIMEOUT, RETRY_DELAY};
 use crate::control::lqr::{self, Gains, Tuning};
 use crate::control::model::Model;
@@ -123,6 +122,9 @@ fn update_gains(model: &Model, current: &mut Tuning, requested: Tuning) {
     }
 }
 
+/// A command is a few hundred bytes of JSON.
+const MAX_COMMAND_LEN: usize = 16 * 1024;
+
 /// GET the current command. With `since` set the server waits until the command changes (or
 /// its long-poll timeout passes) before answering.
 fn fetch_command(
@@ -134,21 +136,6 @@ fn fetch_command(
         Some(v) => format!("{url}?since={v}"),
         None => url.to_string(),
     };
-
-    http.initiate_request(Method::Get, &url, &[("accept", "application/json")])?;
-    http.initiate_response()?;
-    let status = http.status();
-
-    let mut body = Vec::new();
-    let mut buf = [0u8; 512];
-    loop {
-        let n = http.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&buf[..n]);
-    }
-
-    anyhow::ensure!(status == 200, "server returned HTTP {status}");
+    let body = get(http, &url, "application/json", MAX_COMMAND_LEN)?;
     Ok(serde_json::from_slice(&body)?)
 }

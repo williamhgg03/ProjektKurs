@@ -6,7 +6,9 @@
 //                                     long-polls the server and designs the LQR gains),
 //                                     comm::telemetry ("net-tx" thread, uploads samples and
 //                                     logs the control status), buzzer ("buzzer" thread, a
-//                                     tune for boot, WiFi, server link and mode changes)
+//                                     tune for boot, WiFi, server link and mode changes, and
+//                                     the /piano page's notes, which comm::sound ("net-sound")
+//                                     long-polls for)
 //   core 1  control, hard real time   control ("control" thread): MPU-6050 -> Kalman filter
 //                                     -> LQR -> TB6612, at the IMU's 200 Hz. Below it the
 //                                     "tof" thread reads the VL53L4CX; the control thread turns
@@ -20,6 +22,7 @@ mod buzzer;
 mod comm;
 mod config;
 mod control;
+mod music;
 mod rtos;
 mod shared;
 
@@ -93,7 +96,8 @@ fn main() -> anyhow::Result<()> {
     // ============================================================================================
 
     // First, so the boot tune plays while everything else starts up
-    buzzer::spawn(buzzer_hw);
+    let (music_tx, music_rx) = mpsc::sync_channel(config::MUSIC_CHANNEL_CAP);
+    buzzer::spawn(buzzer_hw, music_rx);
     buzzer::notify(Signal::Boot);
 
     // Everything that can fail on bad configuration happens before the control thread starts,
@@ -119,5 +123,8 @@ fn main() -> anyhow::Result<()> {
     control::spawn(control_hw, telemetry_tx, model)?;
     // Core 0
     comm::telemetry::spawn(telemetry_rx)?;
+    if config::BUZZER_ENABLED {
+        comm::sound::spawn(music_tx)?;
+    }
     comm::setpoints::run(wifi, model)
 }
