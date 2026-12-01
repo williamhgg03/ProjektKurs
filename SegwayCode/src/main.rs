@@ -24,6 +24,7 @@ mod comm;
 mod config;
 mod control;
 mod led;
+mod led_frame;
 mod music;
 mod rtos;
 mod shared;

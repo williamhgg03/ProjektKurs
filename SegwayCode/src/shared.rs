@@ -6,6 +6,7 @@
 //   any HTTP success --SHARED.link---------->   decides if the commands are still fresh
 //   telemetry::run  <--SHARED.status---------   once-per-second summary (for logging on core 0)
 //   telemetry::run  <--mpsc::sync_channel----   Telemetry samples (created in main.rs)
+//   comm::leds      <--SHARED.wall-----------   latest validated ToF wall distance (LED modes)
 //
 // Rule: nothing here may block the control loop. It only uses try_lock / atomics / try_send.
 
@@ -23,6 +24,7 @@ pub static SHARED: Shared = Shared {
     lqr: Mailbox::new(Gains::NONE),
     status: Mailbox::new(Status::BOOT),
     link: Link::new(),
+    wall: WallReading::new(),
 };
 
 pub struct Shared {
@@ -36,6 +38,8 @@ pub struct Shared {
     pub status: Mailbox<Status>,
     /// Core 0 marks every successful exchange with the server.
     pub link: Link,
+    /// Core 1 stores every validated ToF wall distance, core 0 shows it on the LED strip.
+    pub wall: WallReading,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -270,5 +274,35 @@ impl Link {
     pub fn is_alive(&self, timeout_ms: u32) -> bool {
         let last = self.alive_ms.load(Ordering::Relaxed);
         last != 0 && rtos::now_ms().wrapping_sub(last) < timeout_ms
+    }
+}
+
+/// The latest validated wall distance and when it was measured. Two atomics, so the control
+/// loop never waits; a reader may see a new distance with the previous time, which is harmless.
+pub struct WallReading {
+    /// f32 bits, m.
+    distance: AtomicU32,
+    /// `rtos::now_ms()` of the reading, 0 = never.
+    at_ms: AtomicU32,
+}
+
+impl WallReading {
+    pub const fn new() -> Self {
+        Self {
+            distance: AtomicU32::new(0),
+            at_ms: AtomicU32::new(0),
+        }
+    }
+
+    pub fn store(&self, distance_m: f32) {
+        self.distance.store(distance_m.to_bits(), Ordering::Relaxed);
+        self.at_ms.store(rtos::now_ms().max(1), Ordering::Relaxed);
+    }
+
+    /// The distance, if one was measured within `max_age_ms`.
+    pub fn latest(&self, max_age_ms: u32) -> Option<f32> {
+        let at = self.at_ms.load(Ordering::Relaxed);
+        (at != 0 && rtos::now_ms().wrapping_sub(at) < max_age_ms)
+            .then(|| f32::from_bits(self.distance.load(Ordering::Relaxed)))
     }
 }

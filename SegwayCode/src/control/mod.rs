@@ -592,6 +592,8 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
                     self.stats.tof_samples += 1;
                     if let (WallResult::Valid, Some(x)) = (self.wall.result, self.wall.x_m) {
                         self.stats.tof_valid += 1;
+                        // For the LED strip's distance modes (core 0), two atomic stores
+                        SHARED.wall.store(x);
                         new = Some((x, self.wall.sigma_mm / 1000.0));
                     }
                 }

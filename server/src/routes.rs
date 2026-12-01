@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
-use crate::led::{ConfigUpdate, LedError, LedState, Rgb};
+use crate::led::{ConfigUpdate, LedError, LedMode, LedState, Rgb};
 
 /// The watch channel holds the state itself, so every change wakes long-polling clients.
 pub type AppState = Arc<watch::Sender<LedState>>;
@@ -106,6 +106,13 @@ struct DeviceQuery {
 #[derive(Serialize)]
 struct DeviceFrame {
     version: u64,
+    /// What to show. In the distance modes the chip draws the strip itself from `num_leds`,
+    /// `brightness` and `max_distance_m`, and `leds` is empty.
+    mode: LedMode,
+    num_leds: usize,
+    brightness: u8,
+    max_distance_m: f32,
+    /// Frame mode: exactly `num_leds` colours, brightness applied.
     leds: Vec<Rgb>,
 }
 
@@ -118,8 +125,13 @@ async fn device_led(State(state): State<AppState>, Query(q): Query<DeviceQuery>)
         let _ = tokio::time::timeout(LONG_POLL, rx.changed()).await;
     }
     let s = rx.borrow();
+    let c = s.config;
     Json(DeviceFrame {
         version: s.version,
-        leds: s.output_frame(),
+        mode: c.mode,
+        num_leds: c.num_leds,
+        brightness: c.brightness,
+        max_distance_m: c.max_distance_m,
+        leds: if c.mode == LedMode::Frame { s.output_frame() } else { vec![] },
     })
 }

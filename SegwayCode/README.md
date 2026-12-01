@@ -55,7 +55,7 @@ When the server link is lost, the robot **keeps balancing** in place with speed 
 | `components/vl53l4cx/` | ESP-IDF component that builds ST's VL53L4CX bare driver (STSW-IMG029, unmodified in `components/STSW-IMG029/`) and generates its bindings |
 | `src/comm/` | `wifi.rs`, `setpoints.rs` (long-poll in), `telemetry.rs` (batched POST out), `sound.rs` (piano notes in) |
 | `src/buzzer.rs` | Passive buzzer on A2 (GPIO3): a tune per event and the piano page's notes, on core 0 |
-| `src/led.rs`, `src/comm/leds.rs` | WS2812 LED strip on A7 (GPIO14): RMT driver, and the thread that long-polls the server's LED strip page |
+| `src/led.rs`, `src/comm/leds.rs`, `src/led_frame.rs` | WS2812 LED strip on A7 (GPIO14): RMT driver, the threads that long-poll the server's LED strip page and draw it, and the wall distance modes (host-tested) |
 | `src/music.rs` | What the buzzer sounds when: status tunes, melodies, live notes and their timing (host-tested) |
 
 ## Controller
@@ -123,7 +123,13 @@ rustc --edition 2024 --test src/music.rs -o /tmp/music && /tmp/music
 
 A WS2812 strip with its data line on A7 (GPIO14) shows what the server's **LED strip** page sets (`/`): strip length, brightness, fill, rainbow or a hand-painted frame.
 
-- **Thread:** "net-led" on core 0 long-polls `GET /device/led` and writes each new frame. The control core is unchanged.
+- **Threads:** "net-led" on core 0 long-polls `GET /device/led`, and "led" owns the strip and draws it.
+- **Modes** (chosen on the page):
+  - **Frame:** the page's painted frame.
+  - **Wall distance, colour:** the whole strip green, dark at 0 m and full at the full-scale distance (8 m by default).
+  - **Wall distance, bar:** LEDs lit from the first one: none at 0 m, all at full scale.
+
+  The robot draws the distance modes itself every 50 ms, from the validated ToF wall distance the control core leaves in `SHARED.wall` (two atomic stores per reading; nothing else changes on the control core). Only validated readings count, which with the robot upright means up to about 1 m (the floor enters the sensor's view beyond that). With no reading for 1 s, only the first LED glows dim red. Sending a frame, Fill, Rainbow or Off on the page switches back to Frame.
 - **Driver:** `src/led.rs` is the RMT driver from `esp32-s3-testing/hello_esp32` (with its "led fixing" bit timings). The RMT peripheral produces the waveform from a DMA buffer, so WiFi interrupts can't disturb it.
 - **Server unreachable:** the strip keeps its last frame.
 - **Memory:** an 8 KB thread stack and a 4 KB DMA buffer, plus about 30 bytes per LED while a frame is parsed.
@@ -187,7 +193,16 @@ The `tof_*` fields are the latest ToF measurement and repeat until the next one 
 
 The `kf_*` and `ref_*` fields are the controller's Kalman estimate (axle position since balancing started, speed, pitch relative to the trim, wall position in the same frame) and its reference. They are `null` while the robot isn't balancing.
 
-**`GET {SERVER_URL}/device/led[?since=<version>]`** is the LED strip long-poll. When `since` is the current version, the server waits up to 25 s. It returns `{"version": 7, "leds": [{"r": 128, "g": 32, "b": 0}, ...]}`: exactly the strip's length, with the brightness already applied.
+**`GET {SERVER_URL}/device/led[?since=<version>]`** is the LED strip long-poll. When `since` is the current version, the server waits up to 25 s. It returns:
+
+```json
+{"version": 7, "mode": "frame", "num_leds": 460, "brightness": 255, "max_distance_m": 8.0,
+ "leds": [{"r": 128, "g": 32, "b": 0}, ...]}
+```
+
+- `mode` is `frame`, `distance_color` or `distance_bar`.
+- In `frame` mode, `leds` is exactly the strip's length with the brightness already applied.
+- In the distance modes `leds` is empty: the robot draws the strip itself from `num_leds`, `brightness` and `max_distance_m`.
 
 **`GET {SERVER_URL}/device/segway/sound[?since=<seq>]`** is the piano long-poll. When `since` is the latest seq, the server waits up to 10 s. It returns the events after `since`:
 

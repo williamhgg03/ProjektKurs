@@ -27,7 +27,7 @@
   .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
   label { display: flex; gap: 8px; align-items: center; color: var(--muted); }
   input[type=number] { width: 80px; }
-  input, button {
+  input, button, select {
     font: inherit; color: var(--text); background: var(--bg);
     border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px;
   }
@@ -65,8 +65,19 @@
     <form id="config" class="row">
       <label>LEDs <input id="numLeds" type="number" min="1" max="1024" required></label>
       <label>Brightness <input id="brightness" type="range" min="0" max="255"> <span id="brightnessVal"></span></label>
+      <label>Mode <select id="mode">
+        <option value="frame">Frame (editor below)</option>
+        <option value="distance_color">Wall distance: colour</option>
+        <option value="distance_bar">Wall distance: bar</option>
+      </select></label>
+      <label>Full scale <input id="maxDistance" type="number" min="0.1" max="20" step="0.1"> m</label>
       <button class="primary">Apply</button>
     </form>
+    <div class="note">The wall distance modes are drawn by the Segway from its ToF sensor: <b>colour</b> turns the
+      whole strip green, from dark at 0 m to full at the full-scale distance; <b>bar</b> lights LEDs from the first
+      one, none at 0 m and all at full scale. Only validated wall readings count, which with the robot upright means
+      up to about 1 m (the floor enters the sensor's view beyond that). With no reading for 1 s, only the first LED
+      glows dim red. Sending a frame, Fill, Rainbow or Off switches back to Frame mode.</div>
   </section>
 
   <section>
@@ -85,7 +96,7 @@
   <section>
     <h2>Chip output <span id="version"></span></h2>
     <div id="preview" class="strip"></div>
-    <div class="note">What the chip receives from <code>/device/led</code>, with brightness applied.</div>
+    <div id="previewNote" class="note">What the chip receives from <code>/device/led</code>, with brightness applied.</div>
   </section>
 </main>
 
@@ -137,6 +148,8 @@ function applyState(s) {
     $('brightness').value = s.config.brightness;
     $('brightnessVal').textContent = s.config.brightness;
   }
+  if (document.activeElement !== $('mode')) $('mode').value = s.config.mode || 'frame';
+  if (document.activeElement !== $('maxDistance')) $('maxDistance').value = s.config.max_distance_m ?? 8;
   renderEditor();
 }
 
@@ -181,6 +194,8 @@ $('config').addEventListener('submit', e => {
   run(() => api('PUT', '/api/led/config', {
     num_leds: +$('numLeds').value,
     brightness: +$('brightness').value,
+    mode: $('mode').value,
+    max_distance_m: +$('maxDistance').value,
   }), 'Configuration applied.');
 });
 
@@ -223,6 +238,9 @@ async function pollLoop() {
         since = f.version;
         $('version').textContent = '· v' + f.version;
         renderStrip($('preview'), f.leds);
+        $('previewNote').textContent = f.mode && f.mode !== 'frame'
+          ? `Wall distance mode (${f.mode === 'distance_bar' ? 'bar' : 'colour'}, full at ${f.max_distance_m} m): the robot draws the strip itself.`
+          : 'What the chip receives from /device/led, with brightness applied.';
         applyState(await api('GET', '/api/led'));
       }
     } catch (e) {

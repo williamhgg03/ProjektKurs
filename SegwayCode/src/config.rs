@@ -283,9 +283,16 @@ pub const LED_ENABLED: bool = true;
 pub const LED_HTTP_TIMEOUT: Duration = Duration::from_secs(35);
 /// Largest frame accepted: the server's 1024 LEDs as JSON.
 pub const LED_MAX_BODY: usize = 32 * 1024;
-/// Mostly waiting on its long-poll, like the piano poller.
+/// Both LED threads: mostly waiting (on the long-poll, or between redraws).
 pub const LED_PRIORITY: u8 = 3;
+/// Poller ("net-led") and drawer ("led") stacks.
 pub const LED_STACK: usize = 8192;
+pub const LED_RENDER_STACK: usize = 6144;
+/// How often the wall distance modes redraw (the ToF measures at ~40 Hz). A 460-LED write
+/// takes ~14 ms; unchanged frames aren't written.
+pub const LED_RENDER_INTERVAL: Duration = Duration::from_millis(50);
+/// A wall distance older than this counts as no reading (the strip shows one dim red LED), ms.
+pub const LED_WALL_MAX_AGE_MS: u32 = 1000;
 
 // ---------------------------------------------------------------------------------------------
 // Networking / telemetry
