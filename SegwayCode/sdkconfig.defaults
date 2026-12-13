@@ -1,0 +1,31 @@
+# Rust often needs a bit of an extra main task stack size compared to C (the default is 3K)
+# The main task also designs the LQR gains (f64 Riccati solver with 6x6 temporaries)
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+CONFIG_FREERTOS_IDLE_TASK_STACKSIZE=4096
+CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=4096
+
+# Full speed, the control loop does float math every 5 ms
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# 1 ms tick so task timeouts (IMU interrupt timeout, sleeps) have ms resolution instead of 10 ms
+CONFIG_FREERTOS_HZ=1000
+
+# Core split: everything the system runs goes on core 0 next to our networking threads,
+# core 1 is left to the control thread alone (see src/main.rs)
+CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y
+CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_0=y
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+CONFIG_ESP_TIMER_TASK_AFFINITY_CPU0=y
+CONFIG_ESP_TIMER_ISR_AFFINITY_CPU0=y
+
+# The Nano ESP32's ESP32-S3R8 has 8 MB of octal PSRAM. Without these lines the heap is only the
+# ~330 KB of internal RAM, which ran out (telemetry batches, WiFi/eduroam TLS, thread stacks).
+# malloc() puts blocks over 16 KB (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL) in PSRAM; small blocks,
+# thread stacks and DMA buffers stay in internal RAM, so the control loop isn't affected.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+# If the PSRAM doesn't answer, boot without it instead of halting
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y

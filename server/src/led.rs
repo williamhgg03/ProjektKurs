@@ -1,6 +1,12 @@
-// LED strip state held by the server. The chip only ever sees `output_frame()`:
-// exactly `num_leds` colours with brightness already applied, so the firmware
-// can feed it straight into `LedStrip::write`.
+// LED strip state held by the server. In `Frame` mode the chip only ever sees `output_frame()`:
+// exactly `num_leds` colours with brightness already applied, so the firmware can feed it
+// straight into `LedStrip::write`.
+//
+// The distance modes are drawn by the Segway itself from its ToF wall distance (0 m..
+// `max_distance_m`, farther = more), many times a second; the server only tells it which mode,
+// the strip length, brightness and scale:
+//   DistanceColor  the whole strip green, 0..255
+//   DistanceBar    LEDs 0..num_leds lit green, a bar that grows with the distance
 
 use std::fmt;
 
@@ -8,6 +14,26 @@ use serde::{Deserialize, Serialize};
 
 /// Upper bound on strip length, keeps request sizes and chip RAM use sane.
 pub const MAX_LEDS: usize = 1024;
+/// Range of the distance modes' full scale, m.
+pub const MIN_DISTANCE_M: f32 = 0.1;
+pub const MAX_DISTANCE_M: f32 = 20.0;
+
+/// What the strip shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LedMode {
+    /// The frame painted on the page.
+    #[default]
+    Frame,
+    /// Whole strip green, brightness by the wall distance.
+    DistanceColor,
+    /// A green bar whose length is the wall distance.
+    DistanceBar,
+}
+
+fn default_max_distance() -> f32 {
+    8.0
+}
 
 /// Same shape as `Rgb` in the firmware's led_driver.rs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,10 +56,15 @@ impl Rgb {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LedConfig {
     pub num_leds: usize,
     pub brightness: u8,
+    #[serde(default)]
+    pub mode: LedMode,
+    /// Distance that fills the strip in the distance modes, m.
+    #[serde(default = "default_max_distance")]
+    pub max_distance_m: f32,
 }
 
 impl Default for LedConfig {
@@ -41,6 +72,8 @@ impl Default for LedConfig {
         Self {
             num_leds: 40,
             brightness: 255,
+            mode: LedMode::Frame,
+            max_distance_m: default_max_distance(),
         }
     }
 }
@@ -50,12 +83,15 @@ impl Default for LedConfig {
 pub struct ConfigUpdate {
     pub num_leds: Option<usize>,
     pub brightness: Option<u8>,
+    pub mode: Option<LedMode>,
+    pub max_distance_m: Option<f32>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum LedError {
     InvalidLength(usize),
     FrameTooLong { got: usize, num_leds: usize },
+    InvalidDistance(f32),
 }
 
 impl fmt::Display for LedError {
@@ -66,6 +102,9 @@ impl fmt::Display for LedError {
             }
             LedError::FrameTooLong { got, num_leds } => {
                 write!(f, "frame has {got} LEDs but the strip is configured for {num_leds}")
+            }
+            LedError::InvalidDistance(d) => {
+                write!(f, "max_distance_m must be between {MIN_DISTANCE_M} and {MAX_DISTANCE_M}, got {d}")
             }
         }
     }
@@ -82,14 +121,27 @@ pub struct LedState {
 
 impl LedState {
     pub fn apply_config(&mut self, update: ConfigUpdate) -> Result<(), LedError> {
+        // Check everything before changing anything
         if let Some(n) = update.num_leds {
             if n == 0 || n > MAX_LEDS {
                 return Err(LedError::InvalidLength(n));
             }
+        }
+        if let Some(d) = update.max_distance_m {
+            // NaN fails the range check too
+            if !(MIN_DISTANCE_M..=MAX_DISTANCE_M).contains(&d) {
+                return Err(LedError::InvalidDistance(d));
+            }
+            self.config.max_distance_m = d;
+        }
+        if let Some(n) = update.num_leds {
             self.config.num_leds = n;
         }
         if let Some(b) = update.brightness {
             self.config.brightness = b;
+        }
+        if let Some(m) = update.mode {
+            self.config.mode = m;
         }
         self.version += 1;
         Ok(())
@@ -103,12 +155,15 @@ impl LedState {
             });
         }
         self.frame = leds;
+        // Sending a frame means showing it
+        self.config.mode = LedMode::Frame;
         self.version += 1;
         Ok(())
     }
 
     pub fn fill(&mut self, color: Rgb) {
         self.frame = vec![color; self.config.num_leds];
+        self.config.mode = LedMode::Frame;
         self.version += 1;
     }
 
@@ -136,6 +191,7 @@ mod tests {
             config: LedConfig {
                 num_leds,
                 brightness,
+                ..Default::default()
             },
             ..Default::default()
         }
@@ -175,6 +231,46 @@ mod tests {
             Err(LedError::FrameTooLong { got: 2, num_leds: 1 })
         );
         assert_eq!(s.version, 0);
+    }
+
+    #[test]
+    fn distance_mode_and_back() {
+        let mut s = state(3, 255);
+        s.apply_config(ConfigUpdate {
+            mode: Some(LedMode::DistanceBar),
+            max_distance_m: Some(4.0),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(s.config.mode, LedMode::DistanceBar);
+        assert_eq!(s.config.max_distance_m, 4.0);
+        // Filling (or sending a frame) shows it again
+        s.fill(RED);
+        assert_eq!(s.config.mode, LedMode::Frame);
+        assert_eq!(s.config.max_distance_m, 4.0);
+    }
+
+    #[test]
+    fn rejects_invalid_distance_without_changing_anything() {
+        let mut s = state(3, 255);
+        for d in [0.0, -1.0, 25.0, f32::NAN] {
+            let update = ConfigUpdate {
+                num_leds: Some(10),
+                max_distance_m: Some(d),
+                ..Default::default()
+            };
+            assert!(matches!(s.apply_config(update), Err(LedError::InvalidDistance(_))));
+        }
+        assert_eq!(s.config.num_leds, 3);
+        assert_eq!(s.version, 0);
+    }
+
+    #[test]
+    fn config_json_has_defaults() {
+        let c: LedConfig = serde_json::from_str(r#"{"num_leds": 5, "brightness": 9}"#).unwrap();
+        assert_eq!((c.mode, c.max_distance_m), (LedMode::Frame, 8.0));
+        let u: ConfigUpdate = serde_json::from_str(r#"{"mode": "distance_color"}"#).unwrap();
+        assert_eq!(u.mode, Some(LedMode::DistanceColor));
     }
 
     #[test]
