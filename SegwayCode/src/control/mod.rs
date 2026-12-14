@@ -289,6 +289,8 @@ struct ControlLoop<E: Estimator, C: Controller> {
     cmd: Command,
     gains: Gains,
     state: State,
+    /// Heading integrated from the yaw rate, rad (see Telemetry::yaw_deg).
+    yaw: f32,
     link_ok: bool,
     /// What the motors were last set to, fed to the estimator next tick.
     applied: MotorOutput,
@@ -342,6 +344,7 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             cmd: Command::OFF,
             gains: Gains::NONE,
             state: State::default(),
+            yaw: 0.0,
             link_ok: false,
             applied: MotorOutput::default(),
             last_t_us: None,
@@ -403,6 +406,7 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
 
         self.state = self.estimator.update(&imu, self.applied, dt);
         let state = self.state;
+        self.yaw += state.yaw_rate * dt;
         self.pitch_history.push(imu.t_us, state.pitch);
         let wall = self.update_wall(imu.t_us);
 
@@ -534,6 +538,7 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             pitch_deg: self.state.pitch.to_degrees(),
             pitch_rate_dps: self.state.pitch_rate.to_degrees(),
             yaw_rate_dps: self.state.yaw_rate.to_degrees(),
+            yaw_deg: self.yaw.to_degrees(),
             target_deg: target.to_degrees(),
             u_left: self.applied.left,
             u_right: self.applied.right,

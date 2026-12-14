@@ -356,8 +356,14 @@ fn mean_of(samples: &[Sample], f: impl Fn(&Sample) -> Option<f32>) -> Option<f32
     mean(samples.iter().filter_map(f))
 }
 
-/// Heading change in degrees after each sample, trapezoidal integration of the gyro yaw rate.
+/// Heading change in degrees after each sample. From the robot's own heading (integrated at the
+/// full loop rate) when every sample has it, else trapezoidal integration of the 50 Hz yaw rate.
 fn yaw_path(samples: &[Sample]) -> Vec<f32> {
+    if let Some(Some(start)) = samples.first().map(|s| s.yaw_deg) {
+        if let Some(path) = samples.iter().map(|s| s.yaw_deg.map(|y| y - start)).collect() {
+            return path;
+        }
+    }
     let mut angle = 0.0;
     let mut path = Vec::with_capacity(samples.len());
     for (i, s) in samples.iter().enumerate() {
@@ -596,6 +602,7 @@ mod tests {
             pitch_deg: 1.0,
             pitch_rate_dps: 0.0,
             yaw_rate_dps: 0.0,
+            yaw_deg: None,
             target_deg: 1.0,
             u_left: 0.1,
             u_right: -0.1,
@@ -751,6 +758,22 @@ mod tests {
         assert!(close(m.overshoot_deg, 2.0, 0.5));
         assert!(close(m.kf_travel_m, 0.0, 1e-6));
         assert_eq!(m.kf_error_m, None);
+    }
+
+    #[test]
+    fn turn_uses_the_robots_heading() {
+        // The 50 Hz rate says 92°, the robot's own heading says 88°: the heading wins
+        let mut samples = run(2.0, 2.0, 3.0, |t| (0.0, if t < 2.0 { 46.0 } else { 0.0 }));
+        for s in &mut samples {
+            let moved = secs(s.t_us - 3_000_000).clamp(0.0, 2.0);
+            s.yaw_deg = Some(100.0 + 44.0 * moved);
+        }
+        let s = spec(TestKind::Turn { angle_deg: 90.0, yaw_rate_dps: 45.0 });
+        let m = analyze(&s, &samples, &MARKERS);
+        assert!(close(m.yaw_deg, 88.0, 0.01), "{:?}", m.yaw_deg);
+        // One sample without it: fall back to the rate
+        samples[150].yaw_deg = None;
+        assert!(close(analyze(&s, &samples, &MARKERS).yaw_deg, 92.0, 0.5));
     }
 
     #[test]

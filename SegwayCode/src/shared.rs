@@ -119,6 +119,9 @@ pub struct Telemetry {
     pub pitch_deg: f32,
     pub pitch_rate_dps: f32,
     pub yaw_rate_dps: f32,
+    /// Heading: the yaw rate integrated every tick since boot, positive = turned left. Not
+    /// wrapped, so turns add up; drifts slowly with the gyro bias.
+    pub yaw_deg: f32,
     /// The trim: the pitch that counts as upright.
     pub target_deg: f32,
     /// Duty actually sent to the motors, -1..1.

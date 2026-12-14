@@ -5,7 +5,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use crate::config::{COMP_FILTER_TAU_S, IMU_FORWARD, IMU_LEFT, IMU_UP, PITCH_OFFSET_DEG};
+use crate::config::{COMP_FILTER_TAU_S, IMU_FORWARD, IMU_LEFT, IMU_UP, IMU_YAW, PITCH_OFFSET_DEG};
 
 /// Bring an angle back into -pi..pi after adding an offset.
 fn wrap_angle(a: f32) -> f32 {
@@ -47,7 +47,7 @@ impl Estimator for ComplementaryFilter {
         let gyro: [f32; 3] =
             core::array::from_fn(|i| (imu.gyro[i] - self.gyro_bias[i]).to_radians());
         let pitch_rate = IMU_LEFT.pick(gyro);
-        let yaw_rate = IMU_UP.pick(gyro);
+        let yaw_rate = IMU_YAW.pick(gyro);
 
         // Leaning forward tips the sensor's forward axis down, so gravity's reaction shows up
         // as negative forward acceleration

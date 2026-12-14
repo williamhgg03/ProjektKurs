@@ -285,6 +285,9 @@ pub struct Sample {
     pub pitch_deg: f32,
     pub pitch_rate_dps: f32,
     pub yaw_rate_dps: f32,
+    /// Heading integrated on the robot since boot, + left. Missing from older firmware.
+    #[serde(default)]
+    pub yaw_deg: Option<f32>,
     pub target_deg: f32,
     pub u_left: f32,
     pub u_right: f32,
@@ -386,7 +389,7 @@ impl TofResult {
     }
 }
 
-pub const CSV_HEADER: &str = "t_us,mode,pitch_deg,pitch_rate_dps,yaw_rate_dps,target_deg,u_left,u_right,ax,ay,az,gx,gy,gz,loop_us,rate_hz,dropped,link_ok,cmd_version,use_tof,tof_t_us,tof_range_mm,tof_status,tof_sigma_mm,tof_signal_mcps,tof_pitch_deg,tof_x_m,tof_result,kf_x_m,kf_v_mps,kf_pitch_deg,kf_wall_m,ref_x_m,ref_v_mps";
+pub const CSV_HEADER: &str = "t_us,mode,pitch_deg,pitch_rate_dps,yaw_rate_dps,yaw_deg,target_deg,u_left,u_right,ax,ay,az,gx,gy,gz,loop_us,rate_hz,dropped,link_ok,cmd_version,use_tof,tof_t_us,tof_range_mm,tof_status,tof_sigma_mm,tof_signal_mcps,tof_pitch_deg,tof_x_m,tof_result,kf_x_m,kf_v_mps,kf_pitch_deg,kf_wall_m,ref_x_m,ref_v_mps";
 
 /// Empty CSV cell for a missing value.
 fn cell<T: fmt::Display>(v: Option<T>) -> String {
@@ -398,12 +401,13 @@ impl Sample {
         let [ax, ay, az] = self.accel;
         let [gx, gy, gz] = self.gyro;
         format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             self.t_us,
             self.mode.as_str(),
             self.pitch_deg,
             self.pitch_rate_dps,
             self.yaw_rate_dps,
+            cell(self.yaw_deg),
             self.target_deg,
             self.u_left,
             self.u_right,
@@ -557,6 +561,7 @@ mod tests {
             pitch_deg: 0.5,
             pitch_rate_dps: -1.0,
             yaw_rate_dps: 0.0,
+            yaw_deg: Some(0.0),
             target_deg: 1.0,
             u_left: 0.1,
             u_right: 0.1,
@@ -778,6 +783,9 @@ mod tests {
         assert_eq!(s.cmd_version, Some(42));
         assert_eq!(s.use_tof, Some(false));
         assert!(s.csv_line().contains(",1,42,0,"));
+        assert_eq!(s.yaw_deg, None);
+        let with_yaw: Sample = serde_json::from_str(&body.replace(r#""yaw_rate_dps":0.0,"#, r#""yaw_rate_dps":0.0,"yaw_deg":90.5,"#)).unwrap();
+        assert_eq!(with_yaw.yaw_deg, Some(90.5));
     }
 
     #[test]

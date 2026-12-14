@@ -59,6 +59,8 @@
   .tile .label { color: var(--muted); font-size: 12px; }
   .tile .value { font-size: 20px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .tile .unit { color: var(--muted); font-size: 12px; margin-left: 2px; }
+  .tile.zero { cursor: pointer; }
+  .tile.zero:hover { border-color: var(--muted); }
   #mode.balancing { color: var(--ok); }
   #mode.armed { color: var(--accent); }
   #mode.fallen, #mode.fault { color: var(--danger); }
@@ -208,6 +210,7 @@
       <div class="tile" title="valid, or why the last ToF measurement was rejected"><div class="label">ToF</div><div class="value" id="tof">–</div></div>
       <div class="tile" title="Kalman filter estimate of the axle position since balancing started"><div class="label">Position</div><div class="value"><span id="kfx">–</span><span class="unit">m</span></div></div>
       <div class="tile" title="Kalman filter estimate of the forward speed"><div class="label">Speed</div><div class="value"><span id="kfv">–</span><span class="unit">m/s</span></div></div>
+      <div class="tile zero" id="headingTile" title="Heading from the gyro, integrated on the robot, + left. Click to zero it here"><div class="label">Heading <span id="headingZeroed"></span></div><div class="value"><span id="heading">–</span><span class="unit">°</span></div></div>
     </div>
   </section>
 
@@ -225,6 +228,14 @@
       <div class="legend"><span style="--c: var(--a)">Pitch rate</span><span style="--c: var(--c)">Yaw rate</span></div>
     </div>
     <canvas id="rate"></canvas>
+  </section>
+
+  <section>
+    <div class="head">
+      <h2>Heading</h2>
+      <div class="legend"><span style="--c: var(--a)">Heading (+ left)</span></div>
+    </div>
+    <canvas id="headingchart"></canvas>
   </section>
 
   <section>
@@ -270,6 +281,7 @@ const DRIVE_MS = 200;       // resend interval while driving, the server stops a
 const CHARTS = [
   { canvas: $('angle'), series: [['pitch_deg', '--a'], ['target_deg', '--b']], unit: '°', minRange: 10 },
   { canvas: $('rate'), series: [['pitch_rate_dps', '--a'], ['yaw_rate_dps', '--c']], unit: '°/s', minRange: 50 },
+  { canvas: $('headingchart'), series: [[s => heading(s), '--a']], unit: '°', minRange: 10 },
   { canvas: $('duty'), series: [['u_left', '--a'], ['u_right', '--c']], unit: '', minRange: 1, fixed: true },
   { canvas: $('position'), series: [['kf_x_m', '--a'], ['ref_x_m', '--b']], unit: 'm', minRange: 0.1 },
   { canvas: $('wallchart'), unit: 'm', minRange: 0.5, positive: true,
@@ -277,6 +289,9 @@ const CHARTS = [
 ];
 
 let cmd = null;     // latest command from the server
+let yawZero = 0;    // robot yaw_deg that the Heading tile counts from (click the tile to set)
+// Heading relative to the zero, null from firmware that doesn't send it
+const heading = s => s.yaw_deg == null ? null : s.yaw_deg - yawZero;
 let samples = [];   // last WINDOW_US of telemetry, oldest first
 let since = null;   // sequence number of the next sample to fetch
 
@@ -509,8 +524,12 @@ function setStatus(cls, text) {
 
 function add(list) {
   for (const s of list) {
-    // Robot time went backwards: it rebooted, start the charts over
-    if (samples.length && s.t_us < samples[samples.length - 1].t_us) samples = [];
+    // Robot time went backwards: it rebooted, start the charts over (its heading restarts at 0)
+    if (samples.length && s.t_us < samples[samples.length - 1].t_us) {
+      samples = [];
+      yawZero = 0;
+      $('headingZeroed').textContent = '';
+    }
     samples.push(s);
   }
   if (!samples.length) return;
@@ -551,7 +570,16 @@ function showValues() {
   $('tof').textContent = s.tof_result ? s.tof_result.replace('_', ' ') : '–';
   $('kfx').textContent = s.kf_x_m == null ? '–' : s.kf_x_m.toFixed(3);
   $('kfv').textContent = s.kf_v_mps == null ? '–' : s.kf_v_mps.toFixed(2);
+  $('heading').textContent = s.yaw_deg == null ? '–' : heading(s).toFixed(1);
 }
+
+$('headingTile').onclick = () => {
+  const s = samples[samples.length - 1];
+  if (!s || s.yaw_deg == null) return;
+  yawZero = s.yaw_deg;
+  $('headingZeroed').textContent = '(zeroed)';
+  render();
+};
 
 // Round up to 1, 2 or 5 times a power of ten so the scale doesn't jitter
 function niceCeil(v) {

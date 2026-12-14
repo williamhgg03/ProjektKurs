@@ -206,12 +206,14 @@ The phases are split by `cmd_version` in the telemetry, which the current firmwa
 
 ```json
 {"t_us": 12345678, "mode": "balancing", "pitch_deg": 0.4, "pitch_rate_dps": -2.1,
- "yaw_rate_dps": 0.0, "target_deg": 1.5, "u_left": 0.12, "u_right": 0.12,
+ "yaw_rate_dps": 0.0, "yaw_deg": 12.5, "target_deg": 1.5, "u_left": 0.12, "u_right": 0.12,
  "accel": [0.0, 0.0, 1.0], "gyro": [0.1, -2.0, 0.0], "loop_us": 180, "rate_hz": 199.8, "dropped": 0,
  "link_ok": true, "cmd_version": 3, "use_tof": true, "tof_t_us": 12340000, "tof_range_mm": 512, "tof_status": 0, "tof_sigma_mm": 2.5,
  "tof_signal_mcps": 4.1, "tof_pitch_deg": 0.4, "tof_x_m": 0.515, "tof_result": "valid",
  "kf_x_m": 0.004, "kf_v_mps": 0.01, "kf_pitch_deg": 0.3, "kf_wall_m": 0.519, "ref_x_m": 0.0, "ref_v_mps": 0.0}
 ```
+
+`yaw_deg` is the heading: the yaw rate integrated on the robot every tick since boot, positive left, not wrapped (it drifts slowly with the gyro bias). The yaw rate comes from `IMU_YAW`, the sensor axis that is vertical on the robot.
 
 `cmd_version` is the version of the command the robot acted on in that tick, and `use_tof` that command's ToF setting. The server's test runner uses them to find where a test's move started and stopped, in robot time.
 

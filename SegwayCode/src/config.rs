@@ -40,11 +40,15 @@ pub const MPU_DLPF_CFG: u8 = 3;
 /// How the board is mounted: which sensor axis points forward, left and up on the robot.
 /// From these:  pitch (forward lean positive) = atan2(-a_forward, a_up)
 ///              pitch rate                    = gyro_left
-///              yaw rate (turning left pos.)  = gyro_up
 /// Verify by tilting the robot forward: pitch_deg in the logs/telemetry must go positive.
 pub const IMU_FORWARD: Axis = Axis::PosX;
 pub const IMU_LEFT: Axis = Axis::PosY;
 pub const IMU_UP: Axis = Axis::PosZ;
+/// The sensor axis that is vertical on the robot: yaw rate (turning left positive) = gyro_yaw.
+/// The board is mounted on its side (see PITCH_OFFSET_DEG), so this is X, not IMU_UP: gravity
+/// reads on X when upright (ax ~ +1 g). Verify by turning the robot left by hand: yaw_rate_dps
+/// and yaw_deg must go positive.
+pub const IMU_YAW: Axis = Axis::PosX;
 
 /// Added to the accelerometer's pitch angle. The sensor is mounted on its side, so it reads
 /// about +90 deg when the robot is upright; this brings upright back to 0. If it reads -90 deg
