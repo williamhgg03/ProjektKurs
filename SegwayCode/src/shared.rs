@@ -48,7 +48,7 @@ pub struct Shared {
 
 /// What the server wants the robot to do. Body of `GET /device/segway`.
 /// Missing fields default to zero/false, so the server can grow this one field at a time.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Command {
     /// Increases on every change on the server, used for the long-poll.
@@ -67,6 +67,10 @@ pub struct Command {
     pub yaw_rate_dps: f32,
     /// LQR weights, the gains are designed from them on core 0.
     pub lqr: Tuning,
+    /// Whether the controller's Kalman filter uses the ToF wall distance for position. Off, the
+    /// position is dead-reckoned; the ToF is still measured and sent in the telemetry. Missing
+    /// means on.
+    pub use_tof: bool,
 }
 
 impl Command {
@@ -77,7 +81,15 @@ impl Command {
         speed_mps: 0.0,
         yaw_rate_dps: 0.0,
         lqr: Tuning::DEFAULT,
+        use_tof: true,
     };
+}
+
+impl Default for Command {
+    /// What missing JSON fields default to: off, with the ToF in use.
+    fn default() -> Self {
+        Self::OFF
+    }
 }
 
 /// The control loop's safety state.
@@ -123,6 +135,10 @@ pub struct Telemetry {
     pub dropped: u16,
     /// Whether the commands were fresh (see LINK_TIMEOUT_MS).
     pub link_ok: bool,
+    /// Version of the Command acted on this tick, so the server can tell when a change arrived.
+    pub cmd_version: u64,
+    /// Whether the controller used the ToF (Command::use_tof).
+    pub use_tof: bool,
 
     // Latest ToF wall measurement (control/wall.rs). Repeats until the next one arrives
     // (~40 Hz vs 50 Hz telemetry): a new one has a new `tof_t_us`.

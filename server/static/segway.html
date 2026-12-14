@@ -72,7 +72,21 @@
   }
   a.button:hover { border-color: var(--muted); }
   .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
-  #error { color: var(--danger); font-size: 13px; min-height: 1.5em; }
+  #error, #testError { color: var(--danger); font-size: 13px; min-height: 1.5em; }
+  select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border);
+           border-radius: 6px; padding: 6px 10px; }
+  label.check { color: var(--text); margin-bottom: 12px; }
+  .tune [hidden] { display: none; }
+  .progress { height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; margin-top: 8px; }
+  .progress div { height: 100%; width: 0; background: var(--accent); transition: width .2s linear; }
+  .tablewrap { overflow-x: auto; margin-top: 12px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; }
+  td.num, th.num { text-align: right; }
+  td.aborted { color: var(--danger); }
+  td.completed { color: var(--ok); }
+  td a { color: var(--accent); }
 </style>
 </head>
 <body>
@@ -92,6 +106,53 @@
     <div class="note">After enabling, lift the robot upright: it starts balancing within 5° of the target and
       stops by itself past 45°. STOP turns the motors off, so the robot falls.</div>
     <div id="error"></div>
+  </section>
+
+  <section>
+    <div class="head">
+      <h2>Tests</h2>
+      <a class="button" href="/api/segway/tests/summary.csv" download>Summary CSV</a>
+    </div>
+    <label class="check"><input id="useTof" type="checkbox"> Use ToF in the controller (all tests and manual driving)</label>
+    <form id="testForm" class="tune">
+      <span>Test</span>
+      <select id="testKind">
+        <option value="drive">Drive a distance</option>
+        <option value="turn">Turn an angle</option>
+        <option value="stand_still">Stand still</option>
+      </select>
+      <span data-for="drive">Distance (m, + forward)</span><input data-for="drive" id="t_distance" type="number" step="any" min="-3" max="3" value="0.5">
+      <span data-for="drive">Speed (m/s)</span><input data-for="drive" id="t_speed" type="number" step="any" min="0.05" max="0.3" value="0.15">
+      <span data-for="turn">Angle (°, + left)</span><input data-for="turn" id="t_angle" type="number" step="any" min="-720" max="720" value="90">
+      <span data-for="turn">Turn rate (°/s)</span><input data-for="turn" id="t_rate" type="number" step="any" min="10" max="90" value="45">
+      <span data-for="stand_still">Duration (s)</span><input data-for="stand_still" id="t_duration" type="number" step="any" min="5" max="600" value="30">
+      <span data-for="drive turn">Stand still before (s)</span><input data-for="drive turn" id="t_before" type="number" step="any" min="1" max="30" value="2">
+      <span data-for="drive turn">Stand still after (s)</span><input data-for="drive turn" id="t_after" type="number" step="any" min="1" max="30" value="3">
+      <span></span>
+      <div class="row"><button id="runTest" class="primary" type="submit">Run test</button><button id="abortTest" type="button" disabled>Abort</button></div>
+    </form>
+    <div id="testStatus" class="note"></div>
+    <div class="progress"><div id="testProgress"></div></div>
+    <div id="testError"></div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr>
+          <th>#</th><th>Time</th><th>Test</th><th>ToF</th><th>Status</th>
+          <th class="num" title="Distance (drive) or angle (turn) asked for">Commanded</th>
+          <th class="num" title="How far the robot's position reference moved">Reference</th>
+          <th class="num" title="Kalman filter position change (stand still: drift)">Kalman</th>
+          <th class="num" title="ToF wall distance change, + towards the wall (stand still: drift)">ToF measured</th>
+          <th class="num" title="Heading change from the integrated gyro, + left">Gyro yaw</th>
+          <th class="num" title="Standard deviation of the pitch around the target">Pitch σ</th>
+          <th>Samples</th>
+        </tr></thead>
+        <tbody id="results"></tbody>
+      </table>
+    </div>
+    <div class="note">The robot must be balancing. Drive and turn tests stand still, move, then stand still again,
+      and compare the start and end (each averaged over 1 s). The ToF is always measured and logged, so it checks the
+      position even when the controller doesn't use it; that needs a wall in front, within about 1 m. A test aborts if
+      the robot falls, telemetry stops, or on STOP / Abort. Every run is saved on the server (segway_tests/).</div>
   </section>
 
   <div class="cols">
@@ -248,7 +309,8 @@ function showCommand(c) {
   $('enable').classList.toggle('primary', !c.enabled);
   const t = c.lqr;
   $('active').textContent = `Active: target ${c.trim_deg}°, LQR limits ${t.max_position_m} m, ${t.max_pitch_deg}°, ` +
-    `${t.max_speed_mps} m/s, ${t.max_pitch_rate_dps}°/s, ${t.max_volts} V (v${c.version})`;
+    `${t.max_speed_mps} m/s, ${t.max_pitch_rate_dps}°/s, ${t.max_volts} V, ToF ${c.use_tof ? 'on' : 'off'} (v${c.version})`;
+  $('useTof').checked = c.use_tof;
   // Fill the form once, after that it belongs to the user until they press Apply
   if (first) fillTuning(c);
 }
@@ -297,6 +359,8 @@ function driveVector() {
 }
 
 setInterval(() => {
+  // A running test owns the command
+  if (testRunning) { held.clear(); showHeld(); wasDriving = false; return; }
   const v = driveVector();
   const driving = v.speed_mps !== 0 || v.yaw_rate_dps !== 0;
   // Keep sending while driving, then once more with zeros
@@ -331,6 +395,108 @@ for (const [input, out, fmt] of [['speedMax', 'speedOut', v => v + ' m/s'], ['tu
   const show = () => $(out).textContent = fmt($(input).value);
   $(input).addEventListener('input', show);
   show();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tests
+
+let testRunning = false;
+let shownResults = null;   // JSON of the results last drawn, to redraw only on change
+
+$('useTof').onchange = () => send('PUT', '/api/segway', { use_tof: $('useTof').checked });
+
+function showTestFields() {
+  const kind = $('testKind').value;
+  document.querySelectorAll('#testForm [data-for]').forEach(el => {
+    el.hidden = !el.dataset.for.split(' ').includes(kind);
+  });
+}
+$('testKind').onchange = showTestFields;
+showTestFields();
+
+$('testForm').onsubmit = async e => {
+  e.preventDefault();
+  const num = id => parseFloat($(id).value);
+  const kind = $('testKind').value;
+  const spec = { kind, settle_before_s: num('t_before'), settle_after_s: num('t_after') };
+  if (kind === 'drive') Object.assign(spec, { distance_m: num('t_distance'), speed_mps: num('t_speed') });
+  if (kind === 'turn') Object.assign(spec, { angle_deg: num('t_angle'), yaw_rate_dps: num('t_rate') });
+  if (kind === 'stand_still') spec.duration_s = num('t_duration');
+  try {
+    await api('POST', '/api/segway/tests', spec);
+    $('testError').textContent = '';
+  } catch (err) {
+    $('testError').textContent = err.message;
+  }
+  pollTests();
+};
+
+$('abortTest').onclick = () => fetch('/api/segway/tests/abort', { method: 'POST' }).then(pollTests);
+
+const fixed = (v, d, unit) => v == null ? '–' : v.toFixed(d) + unit;
+
+function resultRow(r) {
+  const m = r.metrics, k = r.spec.kind;
+  const time = new Date(r.started_at * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  let test, commanded;
+  if (k === 'drive') { test = `Drive @ ${r.spec.speed_mps} m/s`; commanded = fixed(r.spec.distance_m, 3, ' m'); }
+  else if (k === 'turn') { test = `Turn @ ${r.spec.yaw_rate_dps}°/s`; commanded = fixed(r.spec.angle_deg, 1, '°'); }
+  else { test = 'Stand still'; commanded = fixed(r.spec.duration_s, 0, ' s'); }
+  const status = r.aborted ? `aborted: ${r.aborted}` : 'completed';
+  const cells = [
+    [r.id], [time], [test], [r.use_tof ? 'on' : 'off'],
+    [status, r.aborted ? 'aborted' : 'completed'],
+    [commanded, 'num'],
+    [fixed(m.ref_travel_m, 3, ' m'), 'num'],
+    [fixed(m.kf_travel_m, 3, ' m') + (m.kf_std_m == null ? '' : ` (σ ${m.kf_std_m.toFixed(3)})`), 'num'],
+    [fixed(m.tof_travel_m, 3, ' m') + (m.tof_std_m == null ? '' : ` (σ ${m.tof_std_m.toFixed(3)})`), 'num'],
+    [fixed(m.yaw_deg, 1, '°'), 'num'],
+    [fixed(m.pitch_std_deg, 2, '°'), 'num'],
+  ];
+  const tr = document.createElement('tr');
+  for (const [text, cls] of cells) {
+    const td = document.createElement('td');
+    td.textContent = text;
+    if (cls) td.className = cls;
+    tr.appendChild(td);
+  }
+  const td = document.createElement('td');
+  const a = document.createElement('a');
+  a.href = `/api/segway/tests/${r.id}/samples.csv`;
+  a.textContent = 'CSV';
+  a.download = '';
+  td.appendChild(a);
+  tr.appendChild(td);
+  return tr;
+}
+
+function showTests(d) {
+  const r = d.running;
+  testRunning = !!r;
+  $('runTest').disabled = testRunning;
+  $('abortTest').disabled = !testRunning;
+  $('useTof').disabled = testRunning;
+  document.querySelectorAll('.pad button').forEach(b => b.disabled = testRunning);
+  if (r) {
+    $('testStatus').textContent = `#${r.id} ${r.label}, ToF ${r.use_tof ? 'on' : 'off'}: ${r.phase.replace('_', ' ')} ` +
+      `${Math.min(r.phase_elapsed_s, r.phase_s).toFixed(1)} / ${r.phase_s.toFixed(1)} s`;
+    $('testProgress').style.width = Math.min(100, 100 * r.elapsed_s / r.total_s) + '%';
+  } else {
+    const last = d.results[d.results.length - 1];
+    $('testStatus').textContent = last
+      ? `Last: #${last.id} ${last.aborted ? 'aborted: ' + last.aborted : 'completed'}`
+      : 'No tests run yet.';
+    $('testProgress').style.width = '0';
+  }
+  const json = JSON.stringify(d.results);
+  if (json !== shownResults) {
+    shownResults = json;
+    $('results').replaceChildren(...d.results.slice().reverse().map(resultRow));
+  }
+}
+
+async function pollTests() {
+  try { showTests(await api('GET', '/api/segway/tests')); } catch (e) { /* status line shows it */ }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -506,6 +672,8 @@ render();
 refreshCommand();
 setInterval(refreshCommand, 1000);
 poll();
+pollTests();
+setInterval(pollTests, 500);
 </script>
 </body>
 </html>

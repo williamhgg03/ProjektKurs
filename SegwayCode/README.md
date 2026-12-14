@@ -68,7 +68,7 @@ The balance controller is the LQR from the `segway-math` branch (`segway.tex`, `
   - gyro pitch rate
   - the complementary filter's pitch (gyro + accelerometer, independent of the motor model)
   - yaw rate, which gives the wheel speed difference
-  - ToF wall distance, which gives position; a different wall after turning is re-latched
+  - ToF wall distance, which gives position; a different wall after turning is re-latched. The server can switch this one off (`use_tof`), for tests without it
 
   Its process noise is mostly an unknown motor torque, scaled with the applied voltage. When the body moves differently than the model predicts, it moves the wheel speeds by the motor-free momentum balance, so the estimate follows the real motors. The first version also fed the raw accelerometer in, with the acceleration predicted from the voltage. On the robot the motors were weaker than modelled, the missing acceleration was read as lean, and it fell over.
 - **Delay compensation:** the MPU-6050's low-pass filter makes readings about 5 ms old. The filter estimates the state at that time, and the LQR acts on it predicted forward through the voltages applied since. Without this the loop limit-cycles.
@@ -164,17 +164,41 @@ cargo build --release
 cargo run --release     # flash and open the monitor
 ```
 
+## Tests for measured results
+
+The **Tests** section of the server's `/segway` page runs scripted tests while the robot balances:
+
+- **Drive** a distance at a set speed, **turn** an angle at a set rate, or **stand still** for a time.
+- A drive or turn test stands still, moves, then stands still again. The start and the end are each averaged over 1 s.
+- **Use ToF in the controller** switches `use_tof` for all tests and for manual driving. With it off, the robot dead-reckons, but the ToF is still measured and logged, so it checks the Kalman position either way. That needs a wall in front, within about 1 m.
+- A test aborts if the robot falls, telemetry stops, or on STOP or Abort. While one runs, the server refuses manual driving and tuning changes.
+
+Each run is saved in the server's `segway_tests/` folder:
+- `results.jsonl`: the spec and metrics
+- `run_<id>_<kind>.csv`: every sample, with its phase
+- `/api/segway/tests/summary.csv` gives one row per run, for plotting.
+
+The metrics:
+- the reference, Kalman and ToF travel
+- the gyro-integrated yaw
+- the errors against the command and the overshoot
+- the pitch spread and motor duty
+- for stand still, the drift and spread
+
+The phases are split by `cmd_version` in the telemetry, which the current firmware sends.
+
 ## Server contract
 
 **`GET {SERVER_URL}/device/segway[?since=<version>]`** is a long-poll: when `since` equals the current version, the server holds the request for up to 10 s. It returns:
 
 ```json
-{"version": 3, "enabled": true, "trim_deg": 1.5, "speed_mps": 0.0, "yaw_rate_dps": 0.0,
+{"version": 3, "enabled": true, "trim_deg": 1.5, "speed_mps": 0.0, "yaw_rate_dps": 0.0, "use_tof": true,
  "lqr": {"max_position_m": 0.3, "max_pitch_deg": 20.0, "max_speed_mps": 0.5,
          "max_pitch_rate_dps": 150.0, "max_volts": 9.0}}
 ```
 
 - Every field is optional and defaults to 0 / false; a missing or invalid `lqr` uses the values above.
+- `use_tof` (missing = true): whether the Kalman filter uses the ToF wall distance. Off, the position is dead-reckoned from the model and the gyro, and the ToF is still measured and sent in the telemetry, as an independent check. Turned back on, the filter re-latches the wall, so the position doesn't jump.
 - `speed_mps` (±0.3) and `yaw_rate_dps` (±90, positive turns left) drive the robot; the server zeroes them when the page stops sending (dead-man).
 - `lqr` holds the LQR weights as the largest acceptable deviation of each quantity. The robot designs new gains whenever they change.
 
@@ -184,10 +208,12 @@ cargo run --release     # flash and open the monitor
 {"t_us": 12345678, "mode": "balancing", "pitch_deg": 0.4, "pitch_rate_dps": -2.1,
  "yaw_rate_dps": 0.0, "target_deg": 1.5, "u_left": 0.12, "u_right": 0.12,
  "accel": [0.0, 0.0, 1.0], "gyro": [0.1, -2.0, 0.0], "loop_us": 180, "rate_hz": 199.8, "dropped": 0,
- "link_ok": true, "tof_t_us": 12340000, "tof_range_mm": 512, "tof_status": 0, "tof_sigma_mm": 2.5,
+ "link_ok": true, "cmd_version": 3, "use_tof": true, "tof_t_us": 12340000, "tof_range_mm": 512, "tof_status": 0, "tof_sigma_mm": 2.5,
  "tof_signal_mcps": 4.1, "tof_pitch_deg": 0.4, "tof_x_m": 0.515, "tof_result": "valid",
  "kf_x_m": 0.004, "kf_v_mps": 0.01, "kf_pitch_deg": 0.3, "kf_wall_m": 0.519, "ref_x_m": 0.0, "ref_v_mps": 0.0}
 ```
+
+`cmd_version` is the version of the command the robot acted on in that tick, and `use_tof` that command's ToF setting. The server's test runner uses them to find where a test's move started and stopped, in robot time.
 
 The `tof_*` fields are the latest ToF measurement and repeat until the next one arrives; a new one has a new `tof_t_us`. `tof_x_m` is the horizontal distance from the wheel axle to the wall, and it is `null` unless `tof_result` is `valid`. Otherwise `tof_result` says why the measurement was rejected: `sensor_down`, `stale`, `no_target`, `status`, `sigma`, `signal`, `floor` (the floor may be in the beam at that range: about 1.1 m when upright, less when leaning forward), `pitch`, `pitch_spread` (the robot rotated during the measurement) or `jump` (needs a second measurement to confirm).
 

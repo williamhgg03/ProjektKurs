@@ -3,6 +3,7 @@ mod piano;
 mod routes;
 mod segway;
 mod segway_routes;
+mod segway_tests;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -34,7 +35,9 @@ async fn main() {
         tracing::warn!("can't open {}, telemetry is kept in memory only: {e}", csv_path.display());
         TelemetryLog::default()
     });
-    let segway = SegwayState::new(settings_path, telemetry);
+    // Test runs: results.jsonl plus every run's samples
+    let tests_dir = env_path("SEGWAY_TESTS", "segway_tests");
+    let segway = SegwayState::new(settings_path, telemetry, tests_dir);
     segway_routes::spawn_drive_deadman(segway.clone());
 
     let app = routes::router(state)

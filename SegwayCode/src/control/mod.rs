@@ -434,7 +434,9 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             pitch: state.pitch,
             pitch_rate: state.pitch_rate,
             yaw_rate: state.yaw_rate,
-            wall,
+            // With the ToF off the wall distance is still measured (telemetry, LEDs) but the
+            // controller dead-reckons. Turned back on, the Kalman filter re-latches the wall
+            wall: if self.cmd.use_tof { wall } else { None },
         };
 
         let next = self.next_mode(&state, target);
@@ -541,6 +543,8 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             rate_hz,
             dropped: self.dropped,
             link_ok: self.link_ok,
+            cmd_version: self.cmd.version,
+            use_tof: self.cmd.use_tof,
             tof_t_us: self.wall.t_us,
             tof_range_mm: self.wall.range_mm,
             tof_status: self.wall.status,
