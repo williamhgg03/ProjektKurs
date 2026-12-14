@@ -1,3 +1,4 @@
+mod deadband;
 mod led;
 mod piano;
 mod routes;
@@ -40,7 +41,12 @@ async fn main() {
     let segway = SegwayState::new(settings_path, telemetry, tests_dir);
     segway_routes::spawn_drive_deadman(segway.clone());
 
+    // Motor deadband test (motor-deadband-test branch firmware)
+    let deadband = deadband::DeadbandState::new();
+    deadband::spawn_deadman(deadband.clone());
+
     let app = routes::router(state)
+        .merge(deadband::router(deadband))
         .merge(segway_routes::router(segway))
         .merge(piano::router(piano::PianoState::new()));
 

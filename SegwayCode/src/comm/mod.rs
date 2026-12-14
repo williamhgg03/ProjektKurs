@@ -1,11 +1,6 @@
-// The networking core (core 0): WiFi, setpoints in, telemetry out, piano notes and LED frames in. Best effort:
-// nothing here may stop the control loop, and nothing here may return or panic (that would
-// reboot the chip and drop the robot), so every error is logged and retried.
+// Networking: WiFi and the motor command from the server. Every error is logged and retried.
 
-pub mod leds;
-pub mod setpoints;
-pub mod sound;
-pub mod telemetry;
+pub mod motors;
 pub mod wifi;
 
 use std::time::Duration;
