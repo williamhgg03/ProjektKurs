@@ -2,7 +2,7 @@
 
 \subsection{Mechanical design}
 The robot is designed to be compact and lightweight, so that it is easy to transport and manoeuvre.
-The design of the body is mainly constrained by the power bank and the battery pack, which are by far the heaviest and bulkiest components (\cref{tab:component-dimensions}).
+The design of the body is mainly constrained by the powerbank and the battery pack, which are by far the heaviest and bulkiest components (\cref{tab:component-dimensions}).
 The body is designed to house these components so that the centre of mass lies high and directly above the wheel axle when the robot stands upright.
 % TODO: config.rs uses a centre of mass 59.4 mm above the axle in a body about 170 mm tall.
 % Check that "high" matches the built robot, and state how the height was measured.
@@ -33,4 +33,8 @@ This is the same reason that a long stick is easier to balance on a fingertip th
 A short pendulum can only be balanced if the controller reacts quickly enough, whereas a long one tolerates a longer delay before it can no longer be stabilised~\cite[Sec.~2.2]{kovacs2019virtual}.
 For the robot, this means that the motors do not have to react as quickly to keep it upright.
 
-In order to make the robot tall it was designed to hold the powerbank in an upright position, with the battery pack mounted below it 
+For these reasons the robot was designed to hold the powerbank in an upright position, with the battery pack mounted below it. 
+This keeps the COM relatively high while still allowing access to the connector ports on the short side of the powerbank. 
+
+Lighter components are mounted on one of the large sides of the robot. 
+On the side of the robots body there are built in compartments for the microcontroller, the USB-C PD trigger, the IMU and the distance sensor. 
