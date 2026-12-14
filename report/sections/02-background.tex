@@ -1,1 +1,194 @@
+\section{Background}\label{sec:background}
 
+This section introduces the ideas the project builds on: frugal engineering in
+robotics, the dynamics of a two-wheeled inverted pendulum, optimal state
+feedback, and state estimation from low-cost sensors.
+
+\subsection{Frugal and affordable robotics}\label{sec:bg-frugal}
+
+Radjou and Prabhu describe frugal innovation as the ability to create more value
+while using fewer resources: ``doing more with less''~\cite{radjou2015frugal}.
+Rather than adding features and cost, a frugal design starts from what is
+actually needed and from what is at hand, and looks for the simplest way to
+deliver it.
+
+In robotics, cost decides who gets to build and learn. The high cost of mobile
+robots, together with complex programming tools, is a recognised barrier to
+their use in science and engineering teaching, and has motivated low-cost,
+open-source platforms designed specifically for education~\cite{arvin2019mona}.
+
+There are two complementary routes to an affordable robot. The first is to use
+cheap, mass-produced parts: hobby-grade motors, consumer microcontrollers and
+the small sensors found in phones. The second is to let software compensate for
+what that hardware lacks. Soft sensors, or virtual sensors, are the clearest
+example: a model combined with the available measurements estimates a quantity
+that is not measured directly~\cite{kadlec2009soft}. This project uses both
+routes. The robot is built from low-cost, off-the-shelf parts, and a model-based
+estimator replaces the wheel encoders that balancing robots normally rely on.
+
+\subsection{The two-wheeled inverted pendulum}\label{sec:bg-pendulum}
+
+A two-wheeled self-balancing robot consists of a body that can pivot about the
+axle of two coaxial wheels, with its centre of mass above the axle. Each wheel
+is driven by its own motor. If both wheels turn the same way, the robot rolls
+forwards or backwards; if they turn differently, it turns, and if they turn in
+opposite directions, it turns on the spot~\cite{grasser2002joe}.
+
+The upright position is an unstable equilibrium. Consider first a simple
+pendulum with a fixed pivot and its mass a distance $l_\mathrm{b}$ above the
+pivot, standing upright. For small tilt angles $\theta_\mathrm{b}$, its motion
+is described by
+\begin{equation}
+  \ddot{\theta}_\mathrm{b} = \frac{g}{l_\mathrm{b}}\,\theta_\mathrm{b} ,
+  \label{eq:bg-pendulum}
+\end{equation}
+whose solutions contain the term $e^{t\sqrt{g/l_\mathrm{b}}}$. Any small tilt
+therefore grows exponentially, with a time constant of
+$\sqrt{l_\mathrm{b}/g}$. For a centre of mass
+10\,cm above the pivot, this is about 0.1\,s. On a
+balancing robot the pivot is not fixed: by driving the wheels, the controller
+moves the axle back under the centre of mass and keeps the body upright. It is
+this coupling between wheel motion and body pitch that makes the robot both
+possible to control and difficult to control well.
+
+The configuration of the robot can be described by the rotation angles of the
+left and right wheels, $\theta_{\mathrm{w}_\mathrm{left}}$ and
+$\theta_{\mathrm{w}_\mathrm{right}}$, and the pitch angle of the body,
+$\theta_\mathrm{b}$. With wheel radius $l_\mathrm{w}$ and track width $L$ (the
+distance between the wheel centres), the distance $s$ travelled and the
+heading (yaw) angle $\varphi$ follow from the wheel angles as
+\begin{equation}
+  s = \frac{l_\mathrm{w}}{2}\left(\theta_{\mathrm{w}_\mathrm{left}} + \theta_{\mathrm{w}_\mathrm{right}}\right), \qquad
+  \varphi = \frac{l_\mathrm{w}}{L}\left(\theta_{\mathrm{w}_\mathrm{right}} - \theta_{\mathrm{w}_\mathrm{left}}\right),
+  \label{eq:bg-kinematics}
+\end{equation}
+assuming that the wheels roll without slipping. The equations of motion are
+nonlinear, but close to upright they can be linearised into a state-space model
+\begin{equation}
+  \dot{\underline{x}} = \underline{\underline{A}}\,\underline{x} + \underline{\underline{B}}\,\underline{u},
+  \label{eq:bg-ss}
+\end{equation}
+where the state $\underline{x}$ contains the angles and their rates, and the
+input $\underline{u}$ contains the two motor voltages. The full derivation for the robot
+built in this project is given in \cref{sec:method}.
+
+\subsection{State feedback and the linear-quadratic regulator}\label{sec:bg-lqr}
+
+The controller runs on a microcontroller at a fixed sample period
+$T_\mathrm{s}$, so the model \eqref{eq:bg-ss} is discretised, assuming that the
+input is held constant between samples:
+\begin{equation}
+  \underline{x}_{k+1} = \underline{\underline{A}}_\mathrm{d}\,\underline{x}_k + \underline{\underline{B}}_\mathrm{d}\,\underline{u}_k .
+\end{equation}
+A state-feedback controller computes the input as
+$\underline{u}_k = -\underline{\underline{K}}\,\underline{x}_k$.
+The linear-quadratic regulator (LQR) chooses the gain
+$\underline{\underline{K}}$ that minimises the cost
+\begin{equation}
+  J = \sum_{k=0}^{\infty}
+      \left( \underline{x}_k^\mathrm{T} \underline{\underline{Q}}\,\underline{x}_k
+           + \underline{u}_k^\mathrm{T} \underline{\underline{R}}\,\underline{u}_k \right),
+  \label{eq:bg-lqr-cost}
+\end{equation}
+where the weighting matrices $\underline{\underline{Q}} \succeq 0$ and
+$\underline{\underline{R}} \succ 0$ set the trade-off between keeping the state
+small and using little control effort. The optimal gain is
+\begin{equation}
+  \underline{\underline{K}} =
+    \left(\underline{\underline{R}} + \underline{\underline{B}}_\mathrm{d}^\mathrm{T} \underline{\underline{P}}\,\underline{\underline{B}}_\mathrm{d}\right)^{-1}
+    \underline{\underline{B}}_\mathrm{d}^\mathrm{T} \underline{\underline{P}}\,\underline{\underline{A}}_\mathrm{d} ,
+\end{equation}
+where $\underline{\underline{P}}$ is the solution of the discrete algebraic
+Riccati equation
+\begin{equation}
+  \underline{\underline{P}} =
+    \underline{\underline{A}}_\mathrm{d}^\mathrm{T} \underline{\underline{P}}\,\underline{\underline{A}}_\mathrm{d}
+    - \underline{\underline{A}}_\mathrm{d}^\mathrm{T} \underline{\underline{P}}\,\underline{\underline{B}}_\mathrm{d}
+      \left(\underline{\underline{R}} + \underline{\underline{B}}_\mathrm{d}^\mathrm{T} \underline{\underline{P}}\,\underline{\underline{B}}_\mathrm{d}\right)^{-1}
+      \underline{\underline{B}}_\mathrm{d}^\mathrm{T} \underline{\underline{P}}\,\underline{\underline{A}}_\mathrm{d}
+    + \underline{\underline{Q}}
+  \label{eq:bg-dare}
+\end{equation}
+\cite{anderson2007optimal}. If
+$(\underline{\underline{A}}_\mathrm{d}, \underline{\underline{B}}_\mathrm{d})$
+is stabilisable and
+$(\underline{\underline{A}}_\mathrm{d}, \underline{\underline{Q}}^{1/2})$ is
+detectable, the closed loop
+$\underline{\underline{A}}_\mathrm{d} - \underline{\underline{B}}_\mathrm{d}\,\underline{\underline{K}}$
+is stable.
+
+The weights in \eqref{eq:bg-lqr-cost} have no direct physical meaning, which
+makes them hard to choose. A common heuristic, known as Bryson's rule, picks
+diagonal weights from the largest acceptable value of each state and input:
+\begin{equation}
+  Q_{ii} = \frac{1}{\left(x_{i,\max}\right)^2}, \qquad
+  R_{jj} = \frac{1}{\left(u_{j,\max}\right)^2} .
+\end{equation}
+The designer then tunes the controller in physical terms, for example by stating
+how far the robot may tilt or how much voltage the motors may receive. To make
+the robot drive rather than stand still, the controller can regulate the error
+to a moving reference instead,
+$\underline{u}_k = -\underline{\underline{K}}\left(\underline{x}_k - \underline{x}_{\mathrm{ref},k}\right)$.
+
+\subsection{State estimation}\label{sec:bg-estimation}
+
+The LQR needs the full state, but the sensors only measure parts of it, and with
+noise. A low-cost inertial measurement unit (IMU) contains a gyroscope, which
+measures angular rate, and an accelerometer, which measures acceleration,
+including the direction of gravity. Integrating the gyroscope gives the pitch
+angle, but any bias makes the result drift. The accelerometer gives an absolute
+pitch angle, but it is noisy and is disturbed whenever the robot accelerates.
+
+A \emph{complementary filter} combines the two: it trusts the gyroscope over
+short time scales and the accelerometer over long ones. In its simplest form,
+\begin{equation}
+  \hat{\theta}_{\mathrm{b},k} = \alpha\left(\hat{\theta}_{\mathrm{b},k-1} + \omega_k T_\mathrm{s}\right)
+                 + (1-\alpha)\,\theta_{\mathrm{acc},k},
+  \qquad 0 < \alpha < 1,
+\end{equation}
+where $\omega_k$ is the measured pitch rate and $\theta_{\mathrm{acc},k}$ the
+pitch angle computed from the accelerometer. Mahony et~al.\ give a general,
+nonlinear form of this filter for attitude estimation with low-cost IMUs, which
+also estimates the gyroscope bias~\cite{mahony2008complementary}.
+
+The \emph{Kalman filter} goes further: it uses a model of the whole system
+\cite{kalman1960}. At each sample it predicts the state from the previous
+estimate and the applied input, and then corrects the prediction with the new
+measurements
+$\underline{y}_k = \underline{\underline{C}}\,\underline{x}_k + \underline{v}_k$:
+\begin{align}
+  \hat{\underline{x}}_k^- &= \underline{\underline{A}}_\mathrm{d}\,\hat{\underline{x}}_{k-1} + \underline{\underline{B}}_\mathrm{d}\,\underline{u}_{k-1}, \\
+  \underline{\underline{\Sigma}}_k^- &= \underline{\underline{A}}_\mathrm{d}\,\underline{\underline{\Sigma}}_{k-1}\underline{\underline{A}}_\mathrm{d}^\mathrm{T} + \underline{\underline{W}}, \\
+  \underline{\underline{K}}_{\mathrm{f},k} &= \underline{\underline{\Sigma}}_k^- \underline{\underline{C}}^\mathrm{T}\left(\underline{\underline{C}}\,\underline{\underline{\Sigma}}_k^- \underline{\underline{C}}^\mathrm{T} + \underline{\underline{V}}\right)^{-1}, \\
+  \hat{\underline{x}}_k &= \hat{\underline{x}}_k^- + \underline{\underline{K}}_{\mathrm{f},k}\left(\underline{y}_k - \underline{\underline{C}}\,\hat{\underline{x}}_k^-\right), \\
+  \underline{\underline{\Sigma}}_k &= \underline{\underline{\Sigma}}_k^- - \underline{\underline{K}}_{\mathrm{f},k}\,\underline{\underline{C}}\,\underline{\underline{\Sigma}}_k^- .
+\end{align}
+Here $\underline{\underline{K}}_{\mathrm{f},k}$ is the Kalman gain,
+$\underline{\underline{\Sigma}}$ is the covariance of the estimation error, and
+$\underline{\underline{W}}$ and $\underline{\underline{V}}$ are the covariances
+of the process noise and the measurement noise. Their ratio decides
+how much the filter trusts the model compared with the measurements. Combined
+with an LQR, the result is the linear-quadratic Gaussian (LQG)
+controller~\cite{anderson2007optimal}.
+
+Because the Kalman filter has a model, it can estimate states that no sensor
+measures, as long as they affect the measurements through the dynamics (that is, the
+system is observable). This is
+what lets it act as a virtual sensor. On a balancing robot, the voltage applied
+to the motors, together with how the body responds, says how the wheels must be
+moving, even without encoders. The accuracy then depends on the model, so other
+measurements, such as a distance to a wall or the rate of turning, are needed
+to keep the estimate from drifting.
+
+\subsection{Hardware platform}\label{sec:bg-hardware}
+
+The ESP32-S3 is a low-cost microcontroller with two 32-bit Xtensa LX7 cores at
+up to 240\,MHz, and integrated WiFi and Bluetooth Low
+Energy~\cite{esp32s3-datasheet}. With two cores, a time-critical control loop
+can run on one core while the other handles the network. MEMS inertial sensors,
+which combine a three-axis accelerometer and a three-axis gyroscope in one chip,
+are produced in large volumes for consumer electronics and cost little.
+Time-of-flight distance sensors measure distance by timing how long pulses of
+infrared light take to reflect off a surface and return. DC motors are driven
+through an H-bridge, where pulse-width modulation sets the average voltage
+across each motor.
