@@ -1,1 +1,30 @@
+\section{Implementation}
+
+\subsection{Mechanical design}
+The segway is designed to be compact and lightweight as to accomodate for easy transportation and manuverability. 
+The design of the body is mostly constrained by the powerbank and battery pack as these are by far the heaviest and bulkiest components. 
+The body is designed to house these components in a way that places the center of mass high and straight above the wheel axle when standing upright. 
+Keeping the center of mass high is good as it gives slower falling dynamics, making it easier to control the tilt around the wheel axle.
+Slower falling dynamics put less strain on the motors as they do not have to react as quickly when the robot tilts. 
+This allows for less power consuption and more importantly: lower controller gains, which makes the system less prone to oscillations and will not amplify sensor noise as much.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Outer dimensions of the components housed in the body.}
+  \label{tab:component-dimensions}
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Component & Dimensions (mm) & Note \\
+    \midrule
+    Powerbank              & $115 \times 70 \times 16$  & \\
+    Battery holder         & $58 \times 47 \times 28$   & \\
+    Arduino Nano ESP32     & $45 \times 18$             & \\
+    HUSB238 (USB-C PD)     & $20.3 \times 23.6$         & $0.80 \times 0.93$\,in \\
+    IMU (MPU-6050)         & $25 \times 17.8$  & width\,$\times$\,0.70\,in \\
+    Time-of-flight sensor  & $25.5 \times 17.5 \times 4.6$ & \\
+    Wheel                  & $\varnothing 45.65 \times 17.5$ & diameter $\times$ width \\
+    Motor                  & $10 \times 12$             & cross-section \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
