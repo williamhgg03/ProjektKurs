@@ -1,1 +1,81 @@
+\section{Introduction}\label{sec:introduction}
 
+Robots are no longer confined to factory floors. They appear in classrooms,
+homes and hobby workshops, and the knowledge needed to build them is more
+widely available than ever. What still keeps many capable robotic systems out
+of reach is cost: precise sensors, strong actuators and purpose-built platforms
+quickly add up. In education, the high cost of mobile robots is a recognised
+barrier to their use in teaching~\cite{arvin2019mona}. One response is
+\emph{frugal engineering}: meeting a need with fewer and cheaper resources,
+rather than by adding more hardware~\cite{radjou2015frugal}.
+
+A powerful way to be frugal is to move functions from hardware into software.
+The process industry has long used \emph{soft sensors}, models that estimate
+quantities that are hard or expensive to measure from the measurements that are
+available~\cite{kadlec2009soft}. The same idea carries over to small robots.
+An inexpensive microcontroller now has enough computing power to run a model of
+the robot it controls and to fuse readings from several cheap sensors. Software
+can then stand in for sensors that the robot does not have.
+
+This project explores that idea on a two-wheeled self-balancing robot. Such a
+robot is an inverted pendulum on wheels: it is unstable by nature and falls
+over within a fraction of a second unless it is actively controlled, which
+makes it a demanding test case for any design~\cite{grasser2002joe}. It is
+also a familiar one: members of the team had previously used a ready-built
+balancing robot from a lab kit in a control-theory course. Its two wheels were
+driven together, so it could only balance and move back and forth along a line,
+and it measured the motion of its wheels with encoders. Here the robot is
+instead built from scratch, deliberately without encoders, and it can be
+driven and turned freely in the plane.
+
+Software that stands in for a sensor is only as good as the model behind it.
+The equations of motion of the robot are therefore derived from first
+principles with Lagrangian mechanics: the kinetic and potential energies of
+the body and the two wheels are expressed in a small set of generalised
+coordinates, and the Euler--Lagrange equations then give the dynamics. Because
+each wheel is modelled separately, the model describes turning as well as
+balancing. Linearised about the upright position, the same model is used both
+to design the controller and inside the estimator that replaces the wheel
+encoders.
+
+The aim of the project was therefore to design and build a two-wheeled
+self-balancing robot from low-cost, off-the-shelf parts, which
+\begin{itemize}
+  \item balances without wheel encoders, estimating the position and speed of
+        the wheels in software instead of measuring them;
+  \item can be driven forwards and backwards and turned remotely over WiFi,
+        from a web page or from a handheld touch-screen controller; and
+  \item combines several kinds of sensors and outputs into one system: an
+        inertial measurement unit, a time-of-flight distance sensor, a touch
+        screen, an LED strip and a buzzer.
+\end{itemize}
+The original plan also included a crude two-dimensional lidar: the
+time-of-flight sensor would sit on a rotating head on top of the robot, spun by
+a DC motor, with a slip ring carrying power and signals to the sensor. In the
+spirit of frugal engineering, this would turn a single cheap
+single-point distance sensor into a scanning one.
+Limited resources are not the point of the project in themselves. The goal was
+to build something interesting out of many parts, and frugal engineering is the
+perspective through which the design choices are made and evaluated.
+
+The main contributions of the work are:
+\begin{itemize}
+  \item a nonlinear model of the robot derived with Lagrangian mechanics, its
+        linearisation about the upright position, and a linear-quadratic
+        regulator (LQR) designed from it;
+  \item a Kalman filter that estimates the full state of the robot from an
+        inertial sensor and a distance sensor, without wheel encoders;
+  \item dual-core firmware, written in Rust for an ESP32-S3, that separates the
+        real-time control loop from networking;
+  \item a server with web pages for driving, tuning and live telemetry;
+  \item a handheld remote controller with a round touch screen; and
+  \item a body designed in CAD and 3D printed.
+\end{itemize}
+
+The rest of the report is organised as follows. \Cref{sec:background} gives
+background on frugal and affordable robotics, the two-wheeled inverted
+pendulum and the Lagrangian mechanics used to model it, LQR control and state
+estimation. \Cref{sec:method} derives the model and the controller, and \cref{sec:implementation} describes the hardware,
+firmware and software. \Cref{sec:results} presents the results,
+\cref{sec:discussion} discusses them, and \cref{sec:conclusion} concludes the
+report.
