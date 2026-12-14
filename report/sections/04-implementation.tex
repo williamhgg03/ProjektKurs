@@ -1,30 +1,36 @@
-\section{Implementation}
+\section{Implementation}\label{sec:implementation}
 
 \subsection{Mechanical design}
-The segway is designed to be compact and lightweight as to accomodate for easy transportation and manuverability. 
-The design of the body is mostly constrained by the powerbank and battery pack as these are by far the heaviest and bulkiest components. 
-The body is designed to house these components in a way that places the center of mass high and straight above the wheel axle when standing upright. 
-Keeping the center of mass high is good as it gives slower falling dynamics, making it easier to control the tilt around the wheel axle.
-Slower falling dynamics put less strain on the motors as they do not have to react as quickly when the robot tilts. 
-This allows for less power consuption and more importantly: lower controller gains, which makes the system less prone to oscillations and will not amplify sensor noise as much.
+The robot is designed to be compact and lightweight, so that it is easy to transport and manoeuvre.
+The design of the body is mainly constrained by the power bank and the battery pack, which are by far the heaviest and bulkiest components (\cref{tab:component-dimensions}).
+The body is designed to house these components so that the centre of mass lies high and directly above the wheel axle when the robot stands upright.
+% TODO: config.rs uses a centre of mass 59.4 mm above the axle in a body about 170 mm tall.
+% Check that "high" matches the built robot, and state how the height was measured.
 
 \begin{table}[htbp]
   \centering
   \caption{Outer dimensions of the components housed in the body.}
   \label{tab:component-dimensions}
-  \begin{tabular}{@{}lll@{}}
+  \begin{tabular}{@{}lllc@{}}
     \toprule
-    Component & Dimensions (mm) & Note \\
+    Component        & Product                          & Dimensions (mm)                 & Source \\
     \midrule
-    Powerbank              & $115 \times 70 \times 16$  & \\
-    Battery holder         & $58 \times 47 \times 28$   & \\
-    Arduino Nano ESP32     & $45 \times 18$             & \\
-    HUSB238 (USB-C PD)     & $20.3 \times 23.6$         & $0.80 \times 0.93$\,in \\
-    IMU (MPU-6050)         & $25 \times 17.8$  & width\,$\times$\,0.70\,in \\
-    Time-of-flight sensor  & $25.5 \times 17.5 \times 4.6$ & \\
-    Wheel                  & $\varnothing 45.65 \times 17.5$ & diameter $\times$ width \\
-    Motor                  & $10 \times 12$             & cross-section \\
+    Power bank       & everActive EB-11QB               & $115 \times 70 \times 16$       & measured \\ % TODO: confirm measured
+    Battery holder   & Goobay 81216, 6 $\times$ AA      & $58 \times 47 \times 28$        & \cite{goobay-81216} \\
+    Microcontroller  & Arduino Nano ESP32               & $43.2 \times 17.8$              & \cite{arduino-nanoesp32} \\
+    Motor driver     & Olimex BB-TB6612FNG              & $34 \times 34$                  & \cite{electrokit-tb6612} \\
+    USB-C PD trigger & Adafruit HUSB238 breakout        & $24.5 \times 20.2 \times 4.9$   & \cite{adafruit-husb238} \\
+    IMU              & Adafruit MPU-6050 breakout       & $26.0 \times 17.8 \times 4.6$   & \cite{adafruit-mpu6050} \\
+    Distance sensor  & Adafruit VL53L1X ToF breakout    & $25.5 \times 17.5 \times 4.6$   & \cite{electrokit-vl53l1x} \\
+    Gear motor       & Joy-IT COM-MOTOR03               & $33.9 \times 9.9 \times 11.9$   & \cite{joyit-commotor03} \\
+    Wheel            & included with COM-MOTOR03        & $\varnothing 45.65 \times 17.5$ & measured \\
     \bottomrule
   \end{tabular}
 \end{table}
 
+A high centre of mass makes the robot fall more slowly when it starts to tilt.
+This is the same reason that a long stick is easier to balance on a fingertip than a short one: a longer inverted pendulum has slower dynamics, which leaves more time for corrective action~\cite{alvarezhidalgo2026passive}.
+A short pendulum can only be balanced if the controller reacts quickly enough, whereas a long one tolerates a longer delay before it can no longer be stabilised~\cite[Sec.~2.2]{kovacs2019virtual}.
+For the robot, this means that the motors do not have to react as quickly to keep it upright.
+
+In order to make the robot tall it was designed to hold the powerbank in an upright position, with the battery pack mounted below it 
