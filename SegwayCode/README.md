@@ -68,7 +68,7 @@ The balance controller is the LQR from the `segway-math` branch (`segway.tex`, `
   - gyro pitch rate
   - the complementary filter's pitch (gyro + accelerometer, independent of the motor model)
   - yaw rate, which gives the wheel speed difference
-  - ToF wall distance, which gives position; a different wall after turning is re-latched. The server can switch this one off (`use_tof`), for tests without it
+  - ToF wall distance, which gives position. It is compared with where the robot was when the ToF measured (~25 ms earlier). If the ToF keeps disagreeing, a turned robot is taken to see a different wall (re-latched, the position kept), and an unturned one to have been pushed or to have drifted (the position is pulled back to the ToF). The server can switch this one off (`use_tof`), for tests without it
 
   Its process noise is mostly an unknown motor torque, scaled with the applied voltage. When the body moves differently than the model predicts, it moves the wheel speeds by the motor-free momentum balance, so the estimate follows the real motors. The first version also fed the raw accelerometer in, with the acceleration predicted from the voltage. On the robot the motors were weaker than modelled, the missing acceleration was read as lean, and it fell over.
 - **Delay compensation:** the MPU-6050's low-pass filter makes readings about 5 ms old. The filter estimates the state at that time, and the LQR acts on it predicted forward through the voltages applied since. Without this the loop limit-cycles.
@@ -198,7 +198,7 @@ The phases are split by `cmd_version` in the telemetry, which the current firmwa
 ```
 
 - Every field is optional and defaults to 0 / false; a missing or invalid `lqr` uses the values above.
-- `use_tof` (missing = true): whether the Kalman filter uses the ToF wall distance. Off, the position is dead-reckoned from the model and the gyro, and the ToF is still measured and sent in the telemetry, as an independent check. Turned back on, the filter re-latches the wall, so the position doesn't jump.
+- `use_tof` (missing = true): whether the Kalman filter uses the ToF wall distance. Off, the position is dead-reckoned from the model and the gyro, and the ToF is still measured and sent in the telemetry, as an independent check. Turned back on, the filter takes the wall up again. If the robot hasn't turned, it pulls the position back to where the ToF says, which can be a few cm of drift, so toggle it before a test, not during one (the server refuses that anyway).
 - `speed_mps` (±0.3) and `yaw_rate_dps` (±90, positive turns left) drive the robot; the server zeroes them when the page stops sending (dead-man).
 - `lqr` holds the LQR weights as the largest acceptable deviation of each quantity. The robot designs new gains whenever they change.
 
