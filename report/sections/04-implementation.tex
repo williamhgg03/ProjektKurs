@@ -21,7 +21,7 @@ The body is designed to house these components so that the centre of mass lies h
     Motor driver     & Olimex BB-TB6612FNG              & $34 \times 34$                  & \cite{electrokit-tb6612} \\
     USB-C PD trigger & Adafruit HUSB238 breakout        & $24.5 \times 20.2 \times 4.9$   & \cite{adafruit-husb238} \\
     IMU              & Adafruit MPU-6050 breakout       & $26.0 \times 17.8 \times 4.6$   & \cite{adafruit-mpu6050} \\
-    Distance sensor  & Adafruit VL53L1X ToF breakout    & $25.5 \times 17.5 \times 4.6$   & \cite{electrokit-vl53l1x} \\
+    Distance sensor  & Adafruit VL53L4CX ToF breakout    & $25.5 \times 17.5 \times 4.6$   & \cite{electrokit-vl53l1x} \\
     Gear motor       & Joy-IT COM-MOTOR03               & $33.9 \times 9.9 \times 11.9$   & \cite{joyit-commotor03} \\
     Wheel            & included with COM-MOTOR03        & $\varnothing 45.65 \times 17.5$ & measured \\
     \bottomrule
@@ -37,7 +37,38 @@ For these reasons the robot was designed to hold the powerbank in an upright pos
 This keeps the COM relatively high while still allowing access to the connector ports on the short side of the powerbank. 
 
 Lighter components are mounted on one of the large sides of the robot. 
-On the side of the robots body there are built in compartments for the microcontroller, the USB-C PD trigger, the IMU and the distance sensor. 
+There are built in compartments for the microcontroller, the USB-C PD trigger, the IMU and the distance sensor.
+The final design of the body is shown in \cref{fig:final-model}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{final-model-all-views.png}
+  \caption{The final CAD model of the body seen from the front, back, left, right, top and bottom. The overall dimensions are $178.4 \times 65.0 \times 35.5$\,mm (including the compartments on the side).}
+  \label{fig:final-model}
+\end{figure}
+
+\subsubsection{First version}\label{sec:cad-v1}
+The final design was preceded by an earlier version (\cref{fig:cad-v1}), which was modelled and 3D printed first.
+Printing and test-fitting it revealed a few important problems, and the final design was developed from it to solve them.
+
+The first version has no compartment that holds the battery holder above the wheel axle.
+The final design has such a compartment, so that the battery holder sits directly above the axle, below the power bank. 
+This keeps the centre of mass directly above the axle, which is good when balancing the body in a straight upright position and also don't want to displace the robot.
+
+another issue is that the screws that are fastened into the underside of the print had a fair amount of play in their holes.
+The final version does not have this problem, even though the holes were modelled with the same size in both versions.
+The cause has not been verified, but a likely explanation is that the final version was printed with different print settings, which happened to align the layers with the threads of the screws so that they grip better.
+% TODO: name the print settings that differed (e.g. layer height) if they are known.
+
+The first version also has no places to mount the lighter components.
+In the final design, built-in compartments for the microcontroller, the USB-C PD trigger, the IMU and the distance sensor were added on one of the large sides of the body, so that each component has a fixed position.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{cad-v1-all-views.png}
+  \caption{The first CAD model of the body seen from the front, back, left, right, top and bottom. The overall dimensions are $178.5 \times 65.0 \times 28.5$\,mm.}
+  \label{fig:cad-v1}
+\end{figure}
 
 
 \subsection{Hand Controller}\label{sec:hand-controller}
