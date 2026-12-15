@@ -38,3 +38,95 @@ This keeps the COM relatively high while still allowing access to the connector 
 
 Lighter components are mounted on one of the large sides of the robot. 
 On the side of the robots body there are built in compartments for the microcontroller, the USB-C PD trigger, the IMU and the distance sensor. 
+
+
+\subsection{Hand Controller}\label{sec:hand-controller}
+% Describes the firmware on the touch-controller branch (esp32-S3/src/bin), not the older stub on main.
+
+The hand controller is a Waveshare ESP32-S3-Zero~\cite{waveshare-esp32s3zero} connected to a round 1.28-inch touch display~\cite{waveshare-touchlcd128}.
+The display has $240 \times 240$ pixels and is driven by a GC9A01 controller over SPI, and its touch panel is read through a CST816S chip over I\textsuperscript{2}C.
+The screen shows four arrow buttons, and while one of them is held the controller sends drive commands over WiFi to the project server, which passes them on to the robot.
+The controller uses the same interface as the web page and never talks to the robot directly, so the robot firmware did not have to be changed to support it.
+
+\subsubsection{Software architecture}
+
+The firmware is written in Rust without the standard library, on top of the \texttt{esp-hal} hardware abstraction layer and Embassy~\cite{embassy}, an asynchronous executor for embedded systems.
+Instead of threads, each task (\cref{tab:controller-tasks}) is an \texttt{async} function that runs until it has to wait for a timer, a network packet or another task, and then hands the processor over to the next task that is ready.
+At start-up the CPU clock is set to 240\,MHz~\cite{esp32s3-datasheet} and a heap is created for the WiFi driver.
+The display and touch tasks are spawned first, so that the screen works before, and without, a network connection; the drive task is spawned once the controller has an IP address.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Tasks in the hand controller firmware and the signals they write.}
+  \label{tab:controller-tasks}
+  \begin{tabular}{@{}llll@{}}
+    \toprule
+    Task    & Runs when                            & Work                                    & Writes \\
+    \midrule
+    touch   & every 20\,ms                         & reads the touch panel, finds the button & button, drive \\
+    display & button or link changes               & redraws changed buttons and status dot  & -- \\
+    drive   & on change; every 200\,ms if held    & sends drive commands to the server      & link \\
+    WiFi    & the connection is lost               & reconnects after 5\,s                   & link \\
+    network & packet or timer                      & runs TCP/IP (DHCP, DNS, TCP)           & -- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The tasks communicate through three signals from the \texttt{embassy-sync} crate.
+A signal holds only the latest value written to it, and a new value replaces one that has not been read yet.
+This suits a remote control, where only the current state of the buttons matters and a queue of outdated presses would only add delay.
+Since a value is consumed when it is read, the touch task writes every change to two signals, one for the display and one for the drive task.
+
+\subsubsection{Touch input}
+
+The touch task polls the CST816S every 20\,ms over a 400\,kHz I\textsuperscript{2}C bus.
+Each poll reads six registers in one transaction: the gesture, the number of fingers and the 12-bit $x$ and $y$ coordinates, with an event flag in the top bits of $x$.
+An open-source driver crate was tried first, but it read every field one register off, which gave phantom presses and coordinates far outside the screen, so the registers are read directly instead.
+A read counts as a touch only if a finger is reported, the event is not a lift-off and both coordinates lie on the panel.
+When nothing touches the screen the chip sleeps and stops answering on the bus, so a failed read also means no touch rather than an error.
+Both axes are then mirrored, because the touch panel is mounted rotated by $180^\circ$ relative to the display.
+
+The screen is divided into four buttons by its diagonals, with a dead zone of radius $r_0 = 30$\,px in the middle.
+With $(\Delta x, \Delta y)$ the touch position relative to the centre and $y$ pointing down,
+\begin{equation}
+  \text{button} =
+  \begin{cases}
+    \text{none}          & \text{if } \Delta x^2 + \Delta y^2 < r_0^2, \\
+    \text{up or down}    & \text{else if } |\Delta y| \ge |\Delta x|, \text{ by the sign of } \Delta y, \\
+    \text{left or right} & \text{otherwise, by the sign of } \Delta x.
+  \end{cases}
+  \label{eq:hit-test}
+\end{equation}
+The task writes to the signals only when the button changes, so holding a button costs the other tasks no work.
+
+\subsubsection{Display}
+
+The GC9A01 is driven over SPI at 40\,MHz.
+Sending every shape to the display as it is drawn would need many small transfers and make overlapping shapes flicker.
+The display is therefore wrapped in a frame buffer in RAM that implements the drawing interface of the \texttt{embedded-graphics} crate, so the user interface is drawn with ordinary triangles, lines and circles.
+The buffer holds $240 \times 240$ pixels of 16-bit colour, 115\,200 bytes, which is far too large for a task stack, so it is kept in static memory.
+While shapes are drawn, the buffer records a bounding box around the changed pixels, and a flush sends only the rows inside that box.
+A full frame takes about 23\,ms to send, whereas an update of the $24 \times 24$ pixel status dot takes about 0.1\,ms.
+
+Each button is a triangle from the centre of the screen to two of its corners, with an arrow on it, and turns from dark blue-grey to green while it is held.
+When the held button changes, only the old and the new button are redrawn, followed by the status dot in the centre, which drawing a button paints over.
+The dot shows how far the commands get, so that the controller can be diagnosed without a computer attached: it is red without WiFi or an IP address, yellow when WiFi is up but the server has not accepted the last command, and green when it has.
+
+\subsubsection{Networking and drive commands}
+
+The network name, password and server address are not part of the source code.
+A build script reads them from a local file kept out of version control, or from environment variables, and compiles them into the firmware.
+If a user name for enterprise authentication is given, the controller joins a WPA2-Enterprise network such as eduroam, and otherwise a WPA2-Personal network such as a phone hotspot.
+
+A drive command is an HTTP \texttt{POST} to \texttt{/api/segway/drive} with a JSON body that gives a forward speed and a yaw rate.
+The up and down buttons ask for $\pm 0.15$\,m/s and the left and right buttons for $\pm 45^\circ$/s, the default values of the web page.
+The server stops the robot if it has received no command for 1\,s, so while a button is held the drive task repeats the command every 200\,ms, and on release it sends one stop command.
+Several commands in a row can thus be lost without the robot stopping.
+Before every send the task checks for a newer button state, so a command that failed is replaced by the current one rather than sent again.
+
+Since the controller is carried around and used over phone hotspots, the connection to the server was assumed to be unreliable.
+All commands share one TCP connection, and three rules keep it working.
+First, every connection attempt and request has a 3\,s timeout, since a request on a silently dead connection would otherwise wait forever.
+Second, a connection that has been idle for more than 5\,s is replaced before it is used, because hotspots and NAT routers drop idle connections without telling either end.
+Third, any error closes the connection and the task starts over, keeping a command that has not reached the server to send on the new connection.
