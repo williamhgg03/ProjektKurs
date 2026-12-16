@@ -3,7 +3,8 @@
 This section derives the mathematical model of the robot and the balance
 controller designed from it. The nonlinear equations of motion are derived with
 Lagrangian mechanics, linearised about the upright position, and used to design
-a linear-quadratic regulator (LQR).
+a linear-quadratic regulator (LQR). Last, the section describes how the body of
+the robot was designed and manufactured.
 % Derivation: segway.tex on the segway-math branch. Parameters, matrices and weights as in
 % SegwayCode/src/config.rs, control/model.rs and control/lqr.rs.
 
@@ -555,7 +556,7 @@ The resulting design is described in \cref{sec:mechanical-design}.
     \item leave the connector ports on the short side of the power bank accessible;
     \item give each of the lighter components (the microcontroller, the USB-C PD trigger, the IMU and the distance sensor) a place of its own;
     \item hold the two gear motors with their wheels;
-    \item be compact and lightweight, so that the robot is easy to transport and manoeuvre
+    \item be compact and lightweight, so that the robot is easy to transport and manoeuvre.
   \end{itemize}
   The requirement on the centre of mass comes from the model.
   The distance $\mathrm{l_b}$ from the axle to the centre of mass of the body sets how fast the robot falls when it starts to tilt, and a longer distance gives the controller more time to react.

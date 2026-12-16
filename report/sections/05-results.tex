@@ -30,11 +30,10 @@ driving direction. The reasons are discussed in \cref{sec:discussion-lidar}.
 
 The measurements come from 33 runs, numbered 064--096, made with the test runner
 described in \cref{sec:test-runner}. All of them used the same firmware,
-commit \textbf{[commit hash]}, and the LQR limits in the column ``Used in the
+commit \texttt{769fc45}, and the LQR limits in the column ``Used in the
 tests'' of \cref{tab:lqr-limits}. Runs 064--084 were made after one power-on and
 runs 085--096 after another.
 % The gains fitted to the logs are the same in every run and agree with these limits.
-% TODO (Viktor): the hash of the commit that was flashed for runs 064-096.
 
 The only setting that was changed between the runs is whether the Kalman filter
 used the ToF. With the \emph{ToF on}, the distance to the wall corrects the
