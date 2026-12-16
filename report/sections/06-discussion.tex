@@ -1,15 +1,5 @@
 \section{Discussion}\label{sec:discussion}
 
-% TODO (placeholder): why the rotating lidar was dropped, and what it would have needed.
-\textbf{[TODO: The rotating 2D lidar. Why it was dropped (time), and what was
-still unresolved: how the angle of the head would be measured without an
-encoder, what the scans would be used for and whether they would replace the
-fixed wall distance used by the Kalman filter, and how the 18\textdegree{}
-field of view of the VL53L4CX limits angular resolution (about 20 directions
-per revolution).
-Placement of the MPU could should be discussed, as it would likely be better 
-placed closer to the rotation axis (reduces impact of tilt on the accelerometer).]}
-
 \subsection{Driving accuracy}\label{sec:discussion-drive}
 
 The drive tests in \cref{sec:results-drive} show that the robot can drive a
@@ -115,6 +105,20 @@ body. Mounting the IMU rigidly and checking that it is level would remove
 most of this coupling; any tilt left could then be measured, for example by
 turning the standing robot by hand, and corrected in software.
 
+\paragraph{Placement of the IMU.}
+The IMU sits well above the wheel axle, at about the height of the centre of
+mass. When the body rotates about the axle, the accelerometer therefore measures
+not only gravity but also an acceleration that is proportional to its distance
+from the axle, and the pitch computed from it is wrong for as long as the
+rotation speeds up or slows down. At a height of 59\,mm, for example, an angular
+acceleration of 10\,rad/s\textsuperscript{2} gives 0.06\,g, which is read as a
+tilt of about 3.4\textdegree. An IMU closer to the axle would reduce this error.
+The improvement may be small, since the complementary filter already suppresses
+short disturbances from the accelerometer and the gyroscope is not affected by
+where it sits. The acceleration of the robot as a whole would also disturb the
+accelerometer wherever it is placed. Moving the IMU would require a change to
+the body, since the battery holder takes up the space directly above the axle.
+
 \paragraph{Friction in the wheels.}
 In a turn on the spot the wheels turn slowly in opposite directions, and at
 10\,\textdegree/s each wheel rim moves at only about 0.7\,cm/s (2\,cm/s at
@@ -123,3 +127,28 @@ pivots about the stuck wheel, and the centre of the robot moves without the
 estimator, which has no wheel encoders, seeing it. This can move the robot by
 a few centimetres directly; it would explain the larger movements only if the
 balance controller amplifies the error.
+
+\subsection{The rotating lidar}\label{sec:discussion-lidar}
+
+The rotating lidar was dropped because of a lack of time. Apart from the
+mechanical work, some questions about its design were still unresolved.
+
+The first is how to measure the angle of the rotating head, which has to be
+known for every distance reading. The head was to be turned by a DC motor
+without an encoder, and its angle cannot be calculated reliably from the motor
+voltage alone. A simple solution would be a sensor that detects one mark per
+turn, with the angle in between estimated from the time.
+
+The second is what the scans would be used for. The Kalman filter now uses the
+distance to one wall behind the robot. A scan could give the distance to walls
+in several directions, and possibly also correct the heading, which is otherwise
+only known from the gyro and drifts. The filter would, however, have to work out
+which wall each reading belongs to, and it would get a reading from a given wall
+only once per turn.
+
+The sensor also sets limits of its own. Its field of view of 18\textdegree{}
+gives only about 20 separate directions per turn. At the roughly 50 readings per
+second measured in the tests, a full turn would take at least 0.4\,s. The floor
+also comes into view at about 1\,m, as it does for the fixed sensor, so a scan
+would only cover the area close to the robot. The result would have been a
+coarse picture of nearby obstacles rather than a map of a room.

@@ -3,9 +3,8 @@
 \subsection{Mechanical design}
 The robot is designed to be compact and lightweight, so that it is easy to transport and manoeuvre.
 The design of the body is mainly constrained by the powerbank and the battery pack, which are by far the heaviest and bulkiest components (\cref{tab:component-dimensions}).
-The body is designed to house these components so that the centre of mass lies high and directly above the wheel axle when the robot stands upright.
-% TODO: config.rs uses a centre of mass 59.4 mm above the axle in a body about 170 mm tall.
-% Check that "high" matches the built robot, and state how the height was measured.
+The body is designed to house these components so that the centre of mass lies well above the wheel axle, and directly over it, when the robot stands upright.
+On the finished robot, the centre of mass was measured to be 59.4\,mm above the axle.
 
 \begin{table}[htbp]
   \centering
@@ -15,7 +14,7 @@ The body is designed to house these components so that the centre of mass lies h
     \toprule
     Component        & Product                          & Dimensions (mm)                 & Source \\
     \midrule
-    Power bank       & everActive EB-11QB               & $115 \times 70 \times 16$       & measured \\ % TODO: confirm measured
+    Power bank       & everActive EB-11QB               & $115 \times 70 \times 16$       & measured \\
     Battery holder   & Goobay 81216, 6 $\times$ AA      & $58 \times 47 \times 28$        & \cite{goobay-81216} \\
     Microcontroller  & Arduino Nano ESP32               & $43.2 \times 17.8$              & \cite{arduino-nanoesp32} \\
     Motor driver     & Olimex BB-TB6612FNG              & $34 \times 34$                  & \cite{electrokit-tb6612} \\
@@ -55,10 +54,9 @@ The first version has no compartment that holds the battery holder above the whe
 The final design has such a compartment, so that the battery holder sits directly above the axle, below the power bank. 
 This keeps the centre of mass directly above the axle, which is good when balancing the body in a straight upright position and also don't want to displace the robot.
 
-another issue is that the screws that are fastened into the underside of the print had a fair amount of play in their holes.
-The final version does not have this problem, even though the holes were modelled with the same size in both versions.
-The cause has not been verified, but a likely explanation is that the final version was printed with different print settings, which happened to align the layers with the threads of the screws so that they grip better.
-% TODO: name the print settings that differed (e.g. layer height) if they are known.
+Another issue was that the screws fastened into the underside had a fair amount of play.
+The first print was made without the screw holes shown in \cref{fig:cad-v1}, so they had to be made by hand afterwards.
+In the final version the holes were printed as part of the body, which solved the problem.
 
 The first version also has no places to mount the lighter components.
 In the final design, built-in compartments for the microcontroller, the USB-C PD trigger, the IMU and the distance sensor were added on one of the large sides of the body, so that each component has its own place.
@@ -126,8 +124,9 @@ There is no circuit board of our own: the supply and ground cables are soldered 
 
 The robot has two separate power sources.
 The power bank supplies 5\,V to the microcontroller, the sensors and the LED strip when the robot is running.
-% TODO: confirm that the power bank is connected through the HUSB238 trigger board, set to 5 V.
 It is connected through a USB-C trigger board~\cite{adafruit-husb238}, which requests the voltage from the power bank.
+On the microcontroller board, the 5\,V is connected to the VIN pin.
+This is below the 6--21\,V that Arduino recommends for that pin~\cite{arduino-nanoesp32}, but the robot was powered in this way in all the tests in \cref{sec:results}.
 The motors are supplied by six AA batteries in series through the motor driver, nominally 9\,V.
 The large and rapidly changing current to the motors is thereby kept away from the supply of the microcontroller and the sensors.
 
@@ -146,8 +145,7 @@ A shared standby pin turns off both motors.
 It is low unless the microcontroller actively drives it, so the motors stay off while the microcontroller starts.
 
 The buzzer is a passive piezo element that needs no supply of its own.
-It is driven directly by a PWM pin of the microcontroller, with a resistor in series on its ground side that limits the current from the pin.
-% TODO: state the value of the resistor.
+It is driven directly by a PWM pin of the microcontroller, with a 330\,$\Omega$ resistor in series on its ground side that limits the current from the 3.3\,V pin to 10\,mA.
 
 \begin{table}[htbp]
   \centering

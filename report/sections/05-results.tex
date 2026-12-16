@@ -1,10 +1,27 @@
 \section{Results}\label{sec:results}
 
-% TODO (placeholder): open with a check of each aim from the introduction.
-\textbf{[TODO: Check each aim from \cref{sec:introduction}. Include that the
-rotating 2D lidar was not built and the ToF sensor is fixed to the body, facing
-backwards, against the forward driving direction. State the fact only; the
-explanation belongs in \cref{sec:discussion}.]}
+This section first compares the finished robot with the aims in
+\cref{sec:introduction}, and then presents the measurements: standing still,
+driving a set distance and turning.
+
+\subsection{Fulfilment of the aims}\label{sec:results-aims}
+
+\begin{itemize}
+  \item \emph{Balancing without wheel encoders.} The robot balances with the
+        position and speed of the wheels estimated in software. It kept its
+        balance in both stand-still tests of 60\,s and in all 15 drive tests,
+        but fell in one of the four turn tests.
+  \item \emph{Remote driving over WiFi.} The robot could be driven forwards and
+        backwards and turned both from the web page and from the hand
+        controller. This was seen in use, but not measured in a test.
+  \item \emph{Combining sensors and outputs.} The inertial measurement unit, the
+        time-of-flight (ToF) distance sensor, the touch screen, the LED strip
+        and the buzzer all worked in the finished system. The LED strip, the
+        buzzer and the touch screen were likewise only checked in use.
+\end{itemize}
+The rotating two-dimensional lidar in the original plan was not built. The ToF
+sensor is instead fixed to the body and faces backwards, against the forward
+driving direction. The reasons are discussed in \cref{sec:discussion-lidar}.
 
 \subsection{Standing still}\label{sec:results-still}
 
