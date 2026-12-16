@@ -14,6 +14,7 @@ tl = tiledlayout(fig, 2, n, 'TileSpacing', 'compact', 'Padding', 'compact');
 onOff = ["off" "on"];
 posAx = gobjects(1, n);
 pitchAx = gobjects(1, n);
+range = [0 0];
 for k = 1:n
     r = runs{k};
     m = ms{k};
@@ -36,6 +37,8 @@ for k = 1:n
     ok = ~isnan(r.tof.pos);
     plot(ax, r.tof.t(ok) - moveStart, r.tof.pos(ok) - x0, '.', 'Color', c.tof, ...
         'MarkerSize', 5);
+    shown = [T.ref_x_m(b); T.kf_x_m(b); r.tof.pos(ok)] - x0;
+    range = [min([range(1); shown]) max([range(2); shown])];
     yline(ax, m.commanded, '--', 'Color', [0.4 0.4 0.4]);
     grid(ax, 'on');
     box(ax, 'on');
@@ -44,8 +47,9 @@ for k = 1:n
         'FontWeight', 'normal');
     if k == 1
         ylabel(ax, 'Position (m)');
-        legend(ax, {'Reference', 'Kalman estimate', 'ToF-measured', 'Commanded'}, ...
-            'Location', 'best', 'Box', 'off');
+        lg = legend(ax, {'Reference', 'Kalman estimate', 'ToF-measured', 'Commanded'}, ...
+            'Box', 'off', 'NumColumns', 4, 'FontSize', 8);
+        lg.Layout.Tile = 'north';
     end
 
     ax = nexttile(tl, n + k);
@@ -61,6 +65,7 @@ for k = 1:n
     end
 end
 linkaxes(posAx, 'y');
+ylim(posAx(1), range + 0.05 * diff(range) * [-1 1]);
 linkaxes(pitchAx, 'y');
 linkaxes([posAx pitchAx], 'x');
 xlim(posAx(1), [min(cellfun(@(r) r.T.t_s(1) - r.T.t_s(find(r.T.phase == "move", 1)), runs)) ...

@@ -71,7 +71,7 @@ The IMU is, however, not held rigidly in its compartment; what this may mean for
 
 
 \subsection{Electronics}\label{sec:electronics}
-% Power wiring as described by Viktor; pins from the PIN BLOCK in SegwayCode/src/main.rs, which is the same as in the firmware used for the tests (commit 46a1da5).
+% Power wiring as described by Viktor; pins from the PIN BLOCK in SegwayCode/src/main.rs, which is the same as in the firmware used for the tests (commit: TODO, Viktor has the hash).
 
 The electronics consist of ready-made modules connected to an Arduino Nano ESP32 (\cref{fig:electronics}).
 There is no circuit board of our own: the supply and ground cables are soldered directly to the modules.
@@ -256,7 +256,7 @@ In each cycle the control thread
   \item sets the motor outputs and, in every fourth cycle, saves a sample for the server.
 \end{enumerate}
 In the test runs in \cref{sec:results}, steps 2--5 and the motor outputs took 0.8\,ms (median) and at most 1.8\,ms of the 5\,ms available, and the loop ran at 199.9\,Hz on average.
-% loop_us and rate_hz over the 17 364 telemetry samples in analysis/data/run_*.csv (every fourth cycle).
+% loop_us and rate_hz over the 29 798 telemetry samples in analysis/data/run_*.csv (every fourth cycle).
 % loop_us starts after the IMU read, which takes about 0.4 ms (imu.rs).
 
 The IMU is mounted on its side, so its axes are first mapped to those of the robot and a fixed offset is added to the pitch angle.
@@ -304,7 +304,7 @@ The VL53L4CX is read with the manufacturer's driver, written in C~\cite{st-stsw-
 The driver processes each measurement on the microcontroller, which takes several milliseconds and does not fit in a 5\,ms control cycle.
 It therefore runs in its own thread with a lower priority, so that the control thread can interrupt it at any time, and the sensor has its own I\textsuperscript{2}C bus.
 With a measurement time of 20\,ms, the sensor delivered about 50 measurements per second in the test runs.
-% README says ~40 Hz. The logs have 49.0-50.2 distinct tof_t_us per second; telemetry is 50 Hz, so this is a lower bound.
+% README says ~40 Hz. The logs have 47.8-50.0 distinct tof_t_us per second; telemetry is 50 Hz, so this is a lower bound.
 
 The sensor is fixed to the body, so it moves and tilts with it.
 It faces backwards and sits $l_s = 0.147$\,m above the wheel axle.
@@ -327,7 +327,7 @@ The model is discretised at the 200\,Hz rate of the loop.
 \paragraph{Gain design.}
 The weights follow Bryson's rule \eqref{eq:bg-bryson} and are set by five limits, which can be changed on the web page while the robot runs.
 The default limits are a position error of 0.3\,m, a pitch of 20\textdegree{}, a speed error of 0.5\,m/s, a pitch rate of 150\,\textdegree/s and a motor voltage of 9\,V.
-The tests in \cref{sec:results} were made with other limits, which are given in \cref{tab:lqr-limits}.
+The tests in \cref{sec:results} were made with these limits.
 Each time the limits change, the robot solves the Riccati equation \eqref{eq:bg-dare} itself, with a structure-preserving doubling algorithm~\cite{chu2004structure}.
 This is done on core~0, since it takes too long for a control cycle, and the new gains are used only if they make the closed loop \eqref{eq:bg-closed-loop} stable.
 
@@ -342,6 +342,9 @@ It is ignored if it differs from the prediction by more than three standard devi
 After five such measurements in a row, the filter has to decide what is wrong.
 If the robot has turned more than 10\textdegree{}, or the difference is larger than 0.15\,m, the sensor is assumed to see another surface, and the estimated position of the wall is changed.
 Otherwise the robot is assumed to have drifted or been pushed, and its estimated position is corrected instead.
+This check only finds a sudden change of surface.
+If the distance changes gradually, as it can when the robot turns and the beam sweeps along a wall or past a corner, each measurement is close enough to the prediction to be accepted as movement.
+What this meant in the tests is shown in \cref{sec:results-turn}.
 The distance measurements can also be turned off in the filter, and the position is then estimated by dead-reckoning alone.
 
 \paragraph{Delay compensation.}
@@ -363,9 +366,9 @@ With the default limits, the simulated robot kept its balance in all tested case
   \item motors with 0.4--1.6 times the modelled torque and 0--3 times the modelled rotor inertia, combined with sensor delays of 3--7\,ms.
 \end{itemize}
 The default limits and the noise levels of the filter were chosen with these simulations.
-With the limits used in the tests in \cref{sec:results}, the simulated robot also kept its balance in all of these cases, but it held its position less well: after the first three seconds it moved up to 16\,cm from where it started, compared with about 2\,cm with the default limits.
+With the earlier limits in \cref{tab:lqr-limits}, the simulated robot also kept its balance in all of these cases, but it held its position less well: after the first three seconds it was up to 15\,cm from where it started, compared with 2\,cm with the default limits.
 % SegwayCode/host_tests/controller.rs, all 19 tests pass: robust_to_delay_and_model_errors, robust_to_motor_errors.
-% The 61 cases of those two tests, rerun with the limits in tab:lqr-limits: no falls, max |x| after 3 s 0.160 m (default 0.021 m).
+% The 61 cases of those two tests, rerun with the earlier limits: no falls, max |x| after 3 s 0.145 m (default 0.020 m).
 % The tests themselves require less than 0.05 m, so they fail with those limits.
 
 \subsubsection{Communication and memory}\label{sec:fw-communication}

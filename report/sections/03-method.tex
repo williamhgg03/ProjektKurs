@@ -75,11 +75,11 @@ a linear-quadratic regulator (LQR).
         $\mathrm{l_b}$        & Height of the centre of mass above the axle & 59.4\,mm & measured \\
         $\mathrm{l_w}$        & Wheel radius                            & 22.8\,mm & measured \\
         $\mathrm{b_w}$        & Wheel width                             & 17.5\,mm & measured \\
-        $\mathrm{L}$          & Distance between the wheel centres      & 76.5\,mm & see text \\
-        $\mathrm{d \times w \times h}$ & Body depth, width and height & $26 \times 83.5 \times 170$\,mm & see text \\
-        $\mathrm{I_{b_{xx}}}$ & Roll inertia of the body                & $1.22 \cdot 10^{-3}$\,kg\,m\textsuperscript{2} & calculated \\
-        $\mathrm{I_{b_{yy}}}$ & Pitch inertia of the body               & $1.01 \cdot 10^{-3}$\,kg\,m\textsuperscript{2} & calculated \\
-        $\mathrm{I_{b_{zz}}}$ & Yaw inertia of the body                 & $2.61 \cdot 10^{-4}$\,kg\,m\textsuperscript{2} & calculated \\
+        $\mathrm{L}$          & Distance between the wheel centres      & 87.5\,mm & measured \\
+        $\mathrm{d \times w \times h}$ & Body depth, width and height & $28.5 \times 65 \times 178.4$\,mm & CAD model \\
+        $\mathrm{I_{b_{xx}}}$ & Roll inertia of the body                & $1.23 \cdot 10^{-3}$\,kg\,m\textsuperscript{2} & calculated \\
+        $\mathrm{I_{b_{yy}}}$ & Pitch inertia of the body               & $1.11 \cdot 10^{-3}$\,kg\,m\textsuperscript{2} & calculated \\
+        $\mathrm{I_{b_{zz}}}$ & Yaw inertia of the body                 & $1.72 \cdot 10^{-4}$\,kg\,m\textsuperscript{2} & calculated \\
         $\mathrm{I_{w_{xx}}}$ & Inertia of a wheel about the axle       & $7.29 \cdot 10^{-6}$\,kg\,m\textsuperscript{2} & calculated \\
         $\mathrm{I_{w_{zz}}}$ & Inertia of a wheel about a vertical axis & $4.36 \cdot 10^{-6}$\,kg\,m\textsuperscript{2} & calculated \\
         $\mathrm{K_e}$        & Back-EMF constant                       & 0.191\,V\,s/rad & calculated \\
@@ -93,9 +93,9 @@ a linear-quadratic regulator (LQR).
       \end{tabular}
     \end{table}
 
-    Some of the dimensions differ from the finished robot. The distance between the wheel centres was later measured to be 87.5\,mm, and in the final CAD model (\cref{fig:final-model}) the body without the compartments is 28.5\,mm deep, 65\,mm wide and 178.4\,mm high. The values in the table are kept here because they are the ones the robot used in all tests. The difference has little effect on the balance controller: calculated with the corrected dimensions, none of the gains in \eqref{eq:method-gain} changes by more than 4\,\%.
-    % 105 mm across the outer faces of the wheels, minus one wheel width. Body from CAD/GADGET model.stl.
-    % Gains compared with lqr::design: largest change 3.9 % (pitch rate).
+    The dimensions of the body are those of the final CAD model (\cref{fig:final-model}), without the compartments for the components.
+    % Track: 105 mm across the outer faces of the wheels, minus one wheel width. Body from CAD/GADGET model.stl.
+    % The runs 020-053 used 76.5 mm and 26 x 83.5 x 170 mm, see the comparison in 05-results.tex.
 
   \subsection{Kinematic Modelling}\label{sec:method-kinematics}
     \subsubsection{Position Vector}
@@ -436,24 +436,24 @@ a linear-quadratic regulator (LQR).
             0 & 0 & 0 & 1 & 0 & 0 \\
             0 & 0 & 0 & 0 & 1 & 0 \\
             0 & 0 & 0 & 0 & 0 & 1 \\
-            0 & 0 & -154 & -33.1 & -0.39 & 33.5 \\
-            0 & 0 & -154 & -0.39 & -33.1 & 33.5 \\
-            0 & 0 & 121 & 4.52 & 4.52 & -9.03
+            0 & 0 & -146 & -36.8 & 3.87 & 32.9 \\
+            0 & 0 & -146 & 3.87 & -36.8 & 32.9 \\
+            0 & 0 & 115 & 4.29 & 4.29 & -8.58
           \end{bmatrix} , \qquad
         \underline{\underline{B}} =
           \begin{bmatrix}
             0 & 0 \\
             0 & 0 \\
             0 & 0 \\
-            129 & 1.51 \\
-            1.51 & 129 \\
-            -17.6 & -17.6
+            143 & -15.1 \\
+            -15.1 & 143 \\
+            -16.7 & -16.7
           \end{bmatrix} .
       }
       \label{eq:method-ab-values}
     \end{equation}
-    % Model::new with config::ROBOT. Eigenvalues of A: 0, 0, 8.50, -7.12, -32.7, -43.9.
-    One eigenvalue of $\mathrm{\underline{\underline{A}}}$ is positive, 8.5\,s\textsuperscript{$-1$}, which confirms that the upright position is unstable: without control, a small tilt grows by a factor $\mathrm{e}$ in about 0.12\,s. Two eigenvalues are zero, since the robot can stand anywhere and face any direction, and the other three are negative.
+    % Model::new with config::ROBOT. Eigenvalues of A: 0, 0, 8.36, -7.05, -40.6, -42.8.
+    One eigenvalue of $\mathrm{\underline{\underline{A}}}$ is positive, 8.4\,s\textsuperscript{$-1$}, which confirms that the upright position is unstable: without control, a small tilt grows by a factor $\mathrm{e}$ in about 0.12\,s. Two eigenvalues are zero, since the robot can stand anywhere and face any direction, and the other three are negative.
 
     The control loop runs at 200\,Hz, so the model is discretised with the sample period $\mathrm{T_s = 5}$\,ms. With the voltages held constant between samples, the matrices in \eqref{eq:bg-ss-discrete} are given exactly by
     \begin{equation}
@@ -505,17 +505,17 @@ a linear-quadratic regulator (LQR).
     \end{equation}
     The limits only set the weights. The controller does not enforce them, so the robot can exceed them.
 
-    \Cref{tab:lqr-limits} shows the default limits of the firmware and the limits that were used in the tests in \cref{sec:results}. The limits in the tests weight the pitch and the pitch rate more heavily and the position less. The speed limit of 5\,m/s is far above the 0.3\,m/s that the robot can be told to drive at, so the speed error has almost no weight of its own.
+    \Cref{tab:lqr-limits} shows the limits that were used in the tests in \cref{sec:results}, which are the default limits of the firmware, and the limits of an earlier set of tests, with which they are compared in \cref{sec:results-comparison}. The earlier limits weight the pitch and the pitch rate more heavily and the position less. Their speed limit of 5\,m/s is far above the 0.3\,m/s that the robot can be told to drive at, so the speed error had almost no weight of its own.
 
-    % Defaults: lqr::Tuning::DEFAULT. Tests: the server's saved settings (segway_settings.json),
-    % which agree with the gains fitted to the logged runs 020-052.
+    % Tests: lqr::Tuning::DEFAULT, agrees with the gains fitted to the logged runs 064-096.
+    % Earlier: the server's saved settings (segway_settings.json), agree with runs 020-052.
     \begin{table}[htbp]
       \centering
       \caption{Limits used to calculate the LQR weights.}
       \label{tab:lqr-limits}
       \begin{tabular}{@{}llcc@{}}
         \toprule
-        Symbol & Limit & Default & Used in the tests \\
+        Symbol & Limit & Used in the tests & Earlier \\
         \midrule
         $\mathrm{p_{max}}$            & Position error & 0.3\,m                & 0.5\,m \\
         $\mathrm{\theta_{max}}$       & Pitch angle    & 20\textdegree         & 6\textdegree \\
@@ -531,12 +531,12 @@ a linear-quadratic regulator (LQR).
       \mathrm{
         \underline{\underline{K}} =
           \begin{bmatrix}
-            0.098 & -0.311 & -47.8 & -0.264 & -0.279 & -5.85 \\
-            -0.311 & 0.098 & -47.8 & -0.279 & -0.264 & -5.85
+            0.031 & -0.593 & -46.2 & -0.315 & -0.509 & -5.01 \\
+            -0.593 & 0.031 & -46.2 & -0.509 & -0.315 & -5.01
           \end{bmatrix} ,
       }
       \label{eq:method-gain}
     \end{equation}
     in volts per radian for the first three columns and volts per radian per second for the last three. Since $\mathrm{\underline{u} = -\underline{\underline{K}}\,\underline{x}}$, a forward lean gives a positive voltage to both motors, about 0.8\,V for each degree, and the robot drives in under its centre of mass. The rows are mirror images of each other because the two sides of the robot are identical in the model.
-    % lqr::design with the limits above. Spectral radius of Ad - Bd K: 0.9942.
-    With this gain, all eigenvalues of $\mathrm{\underline{\underline{A}}_d - \underline{\underline{B}}_d\,\underline{\underline{K}}}$ lie inside the unit circle, so the closed loop \eqref{eq:bg-closed-loop} is stable in the model. The largest has the absolute value 0.994, which corresponds to a time constant of about 0.9\,s.
+    % lqr::design with the limits above. Spectral radius of Ad - Bd K: 0.9930, so tau = 5 ms / -ln(0.9930) = 0.71 s.
+    With this gain, all eigenvalues of $\mathrm{\underline{\underline{A}}_d - \underline{\underline{B}}_d\,\underline{\underline{K}}}$ lie inside the unit circle, so the closed loop \eqref{eq:bg-closed-loop} is stable in the model. The largest has the absolute value 0.993, which corresponds to a time constant of about 0.7\,s.

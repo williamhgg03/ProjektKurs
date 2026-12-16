@@ -1,63 +1,58 @@
-function fig = plot_deadreckoning(runs)
+function fig = plot_deadreckoning(runs, ms)
 %PLOT_DEADRECKONING Kalman dead-reckoning against the ToF, ToF-off drive runs.
-%   fig = PLOT_DEADRECKONING(runs) takes LOAD_RUN structs of drive runs where
-%   the controller did not use the ToF. Left: Kalman travel against
-%   ToF-measured travel, at the ToF's own measurement times; on the dashed
-%   line they agree. Right: their difference (Kalman minus ToF) against the
-%   ToF-measured distance travelled. Both start at zero at each run's first
-%   valid ToF measurement (LOAD_RUN aligns the ToF to the estimate there), so
-%   for a run whose wall came into range late, the comparison covers only the
-%   rest of the run. Each ToF measurement is one dot.
+%   fig = PLOT_DEADRECKONING(runs, ms) takes LOAD_RUN structs and RUN_METRICS
+%   of drive runs where the controller did not use the ToF. It draws the
+%   Kalman travel minus the ToF-measured travel against the ToF-measured
+%   travel, one dot per ToF measurement, coloured by the commanded speed.
+%   Forward drives go to the right and backward drives to the left. Both
+%   travels start at zero where the robot stood before the move.
 
 c = plot_colors();
-n = numel(runs);
-cols = lines(n);
 fig = figure('Color', 'w', 'Units', 'centimeters', 'Position', [2 2 16 7], ...
     'Name', 'Dead reckoning against the ToF');
-tl = tiledlayout(fig, 1, 2, 'TileSpacing', 'compact', 'Padding', 'compact');
-ax1 = nexttile(tl);
-hold(ax1, 'on');
-ax2 = nexttile(tl);
-hold(ax2, 'on');
-names = strings(1, n);
-lim = 0;
-for k = 1:n
+ax = axes(fig);
+hold(ax, 'on');
+speeds = cellfun(@(m) abs(m.cmd_speed_mps), ms);
+colors = [c.kf; c.tof];
+levels = unique(round(speeds, 2));
+h = gobjects(1, numel(levels));
+for k = 1:numel(runs)
     r = runs{k};
     T = r.T;
-    b = r.bal;
-    ok = ~isnan(r.tof.pos) & r.tof.t >= T.t_s(find(b, 1)) & r.tof.t <= T.t_s(find(b, 1, 'last'));
-    tt = r.tof.t(ok);
-    tofPos = r.tof.pos(ok);
-    kfPos = interp1(T.t_s(b), T.kf_x_m(b), tt);
-    tof0 = tofPos(1);
-    kf0 = kfPos(1);
-    tofTravel = tofPos - tof0;
-    kfTravel = kfPos - kf0;
-    plot(ax1, tofTravel, kfTravel, '.', 'Color', cols(k, :), 'MarkerSize', 4);
-    plot(ax2, abs(tofTravel), 100 * (kfTravel - tofTravel), '.', 'Color', cols(k, :), ...
-        'MarkerSize', 4);
-    names(k) = sprintf('Run %03d', r.id);
-    lim = max([lim; abs(tofTravel); abs(kfTravel)], [], 'omitnan');
+    t = T.t_s;
+    level = find(levels == round(speeds(k), 2));
+    pre = find(T.phase == "pre" & r.bal);
+    t1 = t(pre(end));
+    tofStart = median(r.tof.pos(r.tof.t >= t1 - 1 & r.tof.t <= t1));
+    kfStart = mean(T.kf_x_m(pre(t(pre) >= t1 - 1)));
+    use = ~isnan(r.tof.pos) & r.tof.t >= t1;
+    tofTravel = r.tof.pos(use) - tofStart;
+    kfTravel = interp1(t(r.bal), T.kf_x_m(r.bal), r.tof.t(use)) - kfStart;
+    plot(ax, tofTravel, 100 * (kfTravel - tofTravel), '.', ...
+        'Color', colors(level, :), 'MarkerSize', 5);
+    [~, far] = max(abs(tofTravel));
+    text(ax, tofTravel(far), 100 * (kfTravel(far) - tofTravel(far)), ...
+        sprintf('  %03d  ', r.id), 'FontSize', 8, 'HorizontalAlignment', ...
+        char(ifelse(tofTravel(far) > 0, "left", "right")));
 end
-lim = ceil(lim * 10) / 10;
-plot(ax1, [-lim lim], [-lim lim], '--', 'Color', c.ref);
-axis(ax1, 'equal');
-xlim(ax1, [-lim lim]);
-ylim(ax1, [-lim lim]);
-xlabel(ax1, 'ToF-measured travel (m)');
-ylabel(ax1, 'Kalman travel (m)');
-% Legend from bigger dummy dots, so the colours are readable
-h = gobjects(1, n);
-for k = 1:n
-    h(k) = plot(ax1, NaN, NaN, '.', 'Color', cols(k, :), 'MarkerSize', 14);
+for k = 1:numel(levels)
+    h(k) = plot(ax, NaN, NaN, '.', 'Color', colors(k, :), 'MarkerSize', 14);
 end
-legend(ax1, h, names, 'Location', 'northwest', 'Box', 'off');
-yline(ax2, 0, '--', 'Color', c.ref);
-xlabel(ax2, 'ToF-measured distance travelled (m)');
-ylabel(ax2, 'Kalman minus ToF (cm)');
-grid(ax1, 'on');
-grid(ax2, 'on');
-box(ax1, 'on');
-box(ax2, 'on');
-set([ax1 ax2], 'FontSize', 8);
+yline(ax, 0, '--', 'Color', c.ref);
+xline(ax, 0, ':', 'Color', c.ref);
+legend(ax, h, compose('%.1f m/s', levels), 'Location', 'northwest', 'Box', 'off');
+xlabel(ax, 'ToF-measured travel (m)');
+ylabel(ax, 'Kalman minus ToF (cm)');
+grid(ax, 'on');
+box(ax, 'on');
+xlim(ax, [-0.6 0.6]);
+set(ax, 'FontSize', 8);
+end
+
+function v = ifelse(cond, a, b)
+if cond
+    v = a;
+else
+    v = b;
+end
 end

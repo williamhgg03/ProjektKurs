@@ -13,12 +13,13 @@ function run = load_run(file, notes)
 %   angle (deg) from a table with the columns id, note and commanded
 %   (data/notes.csv).
 %
-%   ToF position: tof_x_m is a distance to the wall, so it changes by +dx or
-%   -dx when the robot moves dx, depending on which way the sensor faces.
-%   The sign is taken from whichever of kf_x -/+ tof_x varies least, and the
-%   offset puts the ToF position on the Kalman estimate over the first second
-%   the robot balanced. So tof.pos - kf_x is the estimator's error, and
-%   tof.pos is the ground truth whether or not the controller used the ToF.
+%   ToF position: tof_x_m is a distance to the wall behind the robot (the
+%   sensor faces backwards, TOF_FACING_FORWARD in config.rs), so it grows by
+%   dx when the robot moves dx forwards. The offset puts the ToF position on
+%   the Kalman estimate over the first second the robot balanced. So
+%   tof.pos - kf_x is the estimator's error, and tof.pos is the ground truth
+%   whether or not the controller used the ToF, as long as the ToF keeps
+%   looking at the same wall (see TOF_ACCEL_CHECK).
 
 arguments
     file (1,1) string
@@ -62,15 +63,11 @@ run.tof_measured = nnz(isNew);
 tb = T.t_s(run.bal);
 kfAt = interp1(tb, T.kf_x_m(run.bal), tof.t, 'linear', NaN);
 ok = ~isnan(kfAt);
-run.tof_sign = 1;
 tof.pos = nan(height(tof), 1);
 if nnz(ok) >= 10
-    if std(kfAt(ok) + tof.x(ok)) < std(kfAt(ok) - tof.x(ok))
-        run.tof_sign = -1;
-    end
     first = ok & tof.t <= tof.t(find(ok, 1)) + 1;
-    offset = median(kfAt(first) - run.tof_sign * tof.x(first));
-    tof.pos = run.tof_sign * tof.x + offset;
+    offset = median(kfAt(first) - tof.x(first));
+    tof.pos = tof.x + offset;
 end
 run.tof = tof;
 
