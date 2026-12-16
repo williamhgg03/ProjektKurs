@@ -1,1 +1,277 @@
+\section{Results}\label{sec:results}
 
+% TODO (placeholder): open with a check of each aim from the introduction.
+\textbf{[TODO: Check each aim from \cref{sec:introduction}. Include that the
+rotating 2D lidar was not built and the ToF sensor is fixed to the body, facing
+backwards, against the forward driving direction. State the fact only; the
+explanation belongs in \cref{sec:discussion}.]}
+
+\subsection{Standing still}\label{sec:results-still}
+
+Two stand-still tests of 60\,s each were made with the test runner on the
+server: run 020 with the ToF on in the balance controller and run 021 with it
+off.
+They were made in an earlier session than the other tests, with an earlier,
+uncommitted firmware version that compensated the motor deadband with one
+value, 0.045, for both wheels, instead of the per-wheel table used in the
+other tests (\cref{sec:results-drive}). The wall was about 0.5\,m behind the
+robot, and the ToF had a valid reading throughout both runs, so the
+ToF-measured position is available for the whole of each run.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Stand-still tests, 60\,s each. Position spread and range from the
+  ToF-measured position. Drift is the mean over the last 5\,s minus the mean
+  over the first 5\,s. Kalman$-$ToF is the standard deviation of the
+  difference between the estimate and the ToF-measured position.}
+  \label{tab:still-results}
+  \begin{tabular}{@{}cccccccc@{}}
+    \toprule
+        &     & Pitch std & \multicolumn{3}{c}{ToF-measured position (mm)} & Kalman$-$ToF & Heading \\
+    \cmidrule(lr){4-6}
+    Run & ToF & (\textdegree) & std & range & drift & std (mm) & drift (\textdegree) \\
+    \midrule
+    020 & on  & 0.27 & 8.5  & 55 & $+29$ & 1.4  & $+6.0$ \\
+    021 & off & 0.30 & 16.9 & 63 & $+36$ & 11.0 & $+6.7$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Both runs kept their balance for the full 60\,s, with almost the same pitch
+spread (\cref{tab:still-results}). With the ToF on, the spread of the
+position was half that with it off, 8.5 against 16.9\,mm, and the estimate
+followed the ToF-measured position to within 1.4\,mm (standard deviation);
+with the ToF off, the estimate differed from the ToF-measured position by
+11\,mm (standard deviation), and its drift was 24\,mm against 36\,mm measured
+by the ToF. Both runs drifted by about 3\,cm over the minute
+(\cref{fig:still-position}). In run 020 the position moved about 20\,mm in
+the first 3\,s and then stayed between about 10 and 35\,mm until the last
+10\,s. The heading drifted by 6--7\textdegree{} in both runs, while the yaw
+rate measured by the gyro varied with a standard deviation of 12 and
+18\,\textdegree/s.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{still_position}
+  \caption{Stand-still tests: position over 60\,s, relative to the first
+  second. Dots: ToF-measured position; line: Kalman estimate. Top: run 020,
+  ToF on in the balance controller; bottom: run 021, ToF off.}
+  \label{fig:still-position}
+\end{figure}
+
+\subsection{Driving a set distance}\label{sec:results-drive}
+
+Fifteen drive tests, runs 035--049, were made with the test runner on the
+server. In each test the robot first stood still for about 2\,s. It was then
+sent a drive command, whose position reference ramps up to the set speed and
+down again so that it covers the commanded distance, and finally a halt,
+after which about 3\,s more were recorded while the robot settled. The
+distances were 0.2--1.0\,m, forwards and backwards, at 0.05--0.3\,m/s
+(\cref{tab:drive-results}). In runs 035--044 the Kalman filter estimated the
+position by dead-reckoning alone (ToF off in the balance controller); in runs 045--049
+it also used the ToF distance as a measurement (ToF on). All runs were made in
+one session after a single power-on, with the firmware of commit 46a1da5 on
+the Segway branch, and no setting was changed between runs except this
+switch. The robot kept its balance in every run.
+
+The travel of a run is measured from the mean over the last second before the
+move to the mean over the last second of the run, for three quantities: the
+position reference, the Kalman estimate and the position measured by the ToF.
+The ToF distance is measured and logged whether or not the balance controller uses it,
+so in the ToF-off runs it is a check of the dead-reckoning that does not
+depend on it. It is only available when a wall is within about 1\,m behind the
+robot, since the sensor faces backwards, at both the start and the end of the
+run. That held for 7 of the 15 runs. The ToF was checked beforehand in a
+static test, standing still in front of a wall at distances measured with a
+tape measure, and its readings were within the accuracy given in the
+datasheet. During the runs, however, it was not checked against another
+measurement, so errors that arise only when the robot tilts and moves are not
+excluded: the beam tilts with the body, and the distance is corrected for the
+pitch of a sensor mounted about 0.15\,m above the wheel axle, so an error in the
+estimated pitch becomes an error in the distance.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Drive tests. Distances in metres, positive forwards; speed in m/s.
+  Travel is measured from
+  the last second before the move to the last second of the run. Overshoot is
+  how far the Kalman estimate went past the commanded distance. Pitch std is
+  the standard deviation of the pitch during the 2\,s of standing before the
+  move. A dash: no valid ToF reading at the start or at the end.}
+  \label{tab:drive-results}
+  \begin{tabular}{@{}ccccccccc@{}}
+    \toprule
+        &     & \multicolumn{2}{c}{Commanded} & \multicolumn{3}{c}{Travel} & & Pitch std \\
+    \cmidrule(lr){3-4} \cmidrule(lr){5-7}
+    Run & ToF & Distance & Speed & Reference & Kalman & ToF & Overshoot & still (\textdegree) \\
+    \midrule
+    035 & off & $+0.50$ & 0.15 & $+0.56$ & $+0.63$ & -- & 0.22 & 0.37 \\
+    036 & off & $+0.50$ & 0.05 & $+0.50$ & $+0.47$ & -- & 0.00 & 0.35 \\
+    037 & off & $-1.00$ & 0.05 & $-1.00$ & $-1.02$ & -- & 0.02 & 0.30 \\
+    038 & off & $+1.00$ & 0.05 & $+1.00$ & $+0.98$ & -- & 0.01 & 0.30 \\
+    039 & off & $-1.00$ & 0.05 & $-1.00$ & $-0.97$ & -- & 0.00 & 0.42 \\
+    040 & off & $-0.20$ & 0.05 & $-0.20$ & $-0.17$ & $-0.12$ & 0.00 & 0.38 \\
+    041 & off & $+0.20$ & 0.20 & $+0.20$ & $+0.25$ & $+0.26$ & 0.07 & 0.32 \\
+    042 & off & $-0.20$ & 0.30 & $-0.20$ & $-0.16$ & $-0.15$ & 0.00 & 0.33 \\
+    043 & off & $+0.50$ & 0.30 & $+0.65$ & $+0.75$ & -- & 0.28 & 0.37 \\
+    044 & off & $-0.50$ & 0.30 & $-0.49$ & $-0.60$ & -- & 0.13 & 0.33 \\
+    045 & on  & $-0.50$ & 0.30 & $-0.45$ & $-0.40$ & -- & 0.02 & 0.59 \\
+    046 & on  & $-0.30$ & 0.30 & $-0.30$ & $-0.33$ & $-0.32$ & 0.12 & 1.58 \\
+    047 & on  & $+0.30$ & 0.30 & $+0.33$ & $+0.39$ & $+0.38$ & 0.20 & 1.39 \\
+    048 & on  & $-0.30$ & 0.10 & $-0.30$ & $-0.33$ & $-0.33$ & 0.06 & 2.31 \\
+    049 & on  & $+0.30$ & 0.10 & $+0.30$ & $+0.21$ & $+0.20$ & 0.08 & 1.41 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Slow driving.}
+At 0.05\,m/s over 0.5--1.0\,m (runs 036--039), the Kalman estimate of the
+travel was within 1.6--5.6\,\% of the commanded distance. The shorter run at
+this speed, 040 (0.2\,m), is the only one with a ToF-measured travel: the
+estimate gave 0.17\,m and the ToF 0.12\,m.
+
+\paragraph{Dead-reckoning against the ToF.}
+\Cref{fig:drive-deadreckoning} compares the estimate with the ToF in the
+ToF-off runs 038--042, over the part of each run where the ToF had valid
+readings, with both set to zero at the first valid reading. At the last valid
+reading the difference was 0.4--2.9\,cm in runs 038 and 040--042, after
+0.14--0.42\,m of travel, and 11\,cm in run 039, after 0.43\,m of backward
+travel. In all five runs the estimate ended further back than the
+ToF-measured position. In run 038 the ToF position ran up to 21\,cm ahead of
+the estimate for about one second and then returned to it, while the pitch
+stayed steady at about 0.4\textdegree. During that second the wall was
+0.94--0.99\,m away, and the sensor reported a range sigma of 6--7\,mm and a
+signal rate of about 1.5\,Mcps, against about 2\,mm and 4.5\,Mcps with the
+wall at 0.65\,m at the start of the run, but the readings passed the validity
+checks. For runs this short, the difference also
+depends on where the comparison starts: for run 040 it is 5.3\,cm between the
+one-second windows of \cref{tab:drive-results}, and 2.5\,cm from the first
+valid reading.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{drive_deadreckoning}
+  \caption{Kalman dead-reckoning against the ToF-measured position in the
+  ToF-off runs 038--042, one dot per ToF measurement. Both start at zero at
+  each run's first valid ToF reading. In run 039 the wall came into range only
+  in the second half of the move; in run 038 it went out of range after about
+  0.4\,m. Left: on the dashed line the two agree. Right: Kalman minus ToF
+  against the distance travelled.}
+  \label{fig:drive-deadreckoning}
+\end{figure}
+
+\paragraph{Faster driving.}
+At 0.15\,m/s and above, the estimate went past the commanded distance by
+0.07--0.28\,m in six of the eight runs (035, 041, 043, 044, 046 and 047), by
+0.02\,m in run 045 and not at all in run 042 (\cref{tab:drive-results}). At
+0.1\,m/s (runs 048 and 049) it went 0.06 and 0.08\,m past, and at 0.05\,m/s
+at most 0.02\,m. In five runs,
+035, 043, 044, 045 and 047, the difference between the reference and the
+estimate reached the 0.15\,m limit of the balance controller, and in exactly these
+runs the reference itself did not travel the commanded distance: it went
+0.03--0.15\,m further in 035, 043 and 047, and 0.01--0.05\,m less far in 044
+and 045. In every other run the reference travel was within 2\,mm of the
+command. \Cref{fig:drive-examples} shows two runs at 0.3\,m/s.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{drive_examples}
+  \caption{Two backward drives at 0.3\,m/s: run 042 with the ToF off in the
+  balance controller and run 046 with it on. Top: position from where the robot stood
+  before the move. Bottom: pitch. Grey: the drive command was active.}
+  \label{fig:drive-examples}
+\end{figure}
+
+\paragraph{Final position.}
+In the seven runs with a ToF-measured travel, the robot ended 1.9--9.8\,cm
+from the commanded distance: 5.4--8.0\,cm in the three ToF-off runs, and
+1.9--9.8\,cm in the four ToF-on runs. In the ToF-on runs the estimate and the
+ToF agreed to within 1.6\,cm; in the ToF-off runs the difference was 0.6, 1.3
+and 5.3\,cm. In five runs (035, 044, 046, 047 and 049) the estimated speed,
+averaged over the last second, was still above 0.05\,m/s when the run ended.
+
+\paragraph{Sway with the ToF in the balance controller.}
+\Cref{fig:drive-still-sway} shows how much the robot moved while it stood
+still before each move. In the ToF-off runs the standard deviation of the
+pitch was 0.30--0.42\textdegree{} and that of the estimated position
+4.3--8.6\,mm. In the ToF-on runs 046--049 it was 1.39--2.31\textdegree{} and
+13.4--24.4\,mm. The ToF-measured position gives the same picture where it is
+available: 7.8--9.6\,mm with the ToF off (19\,mm in run 035, with the wall
+0.9\,m away) and 13.3--23.8\,mm with it on. Run 045 had the ToF on, but only
+17 valid ToF readings in this phase, against 97--108 in the other ToF-on runs; its
+values, 0.59\textdegree{} and 7.0\,mm, lie between the two groups. These
+still phases are only about 2\,s long. The largest pitch deviation in a run was
+1.1--3.9\textdegree{} with the ToF off and 3.1--6.8\textdegree{} with it on.
+In the 60\,s stand-still test with the ToF on (run 020,
+\cref{sec:results-still}), made with the earlier firmware, the pitch spread
+was 0.27\textdegree.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{drive_still_sway}
+  \caption{Standard deviation of the pitch (top) and of the position (bottom)
+  during the about 2\,s of standing before each move. Bars: Kalman estimate;
+  dots: ToF-measured position, where there were at least 10 valid ToF
+  readings. Run 045 had the ToF on in the balance controller, but fewer than 50 valid
+  ToF readings in this phase.}
+  \label{fig:drive-still-sway}
+\end{figure}
+
+\subsection{Turning}\label{sec:results-turn}
+
+Four turns of 90\textdegree{} on the spot were made with the test runner, to
+the left and to the right, at 10 and 30\,\textdegree/s (runs 050--053), all
+with the ToF on in the balance controller. They were made in the same session and
+with the same firmware as the drive tests, after them. Each test held the
+robot still for about 5\,s, then sent the turn, and recorded about 5\,s more
+after it. The heading change is the integral of the yaw rate measured by the
+robot's own gyro, from the last second before the turn to the last second of
+the run, so it is not an independent check of the turn. The position is the
+Kalman estimate. With the ToF on it is corrected by ToF readings, but while
+the robot turns the ToF sees surfaces at changing angles, and the position
+was not measured independently in these runs.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Turn tests, ToF on. Angles positive to the left; positions in
+  metres from where the robot stood before the turn, positive forwards. Max
+  is the largest distance from that point after the turn began, End the mean
+  over the last second of the run; for run 053, the last second before it
+  fell. Pitch std is over the 5\,s of standing before the turn.}
+  \label{tab:turn-results}
+  \begin{tabular}{@{}cccccccc@{}}
+    \toprule
+        & \multicolumn{2}{c}{Commanded} & Heading & \multicolumn{2}{c}{Position} & Pitch std & \\
+    \cmidrule(lr){2-3} \cmidrule(lr){5-6}
+    Run & Angle (\textdegree) & Rate (\textdegree/s) & change (\textdegree) & Max & End & still (\textdegree) & Outcome \\
+    \midrule
+    050 & $+90$ & 10 & $+86.7$ & $+0.42$ & $+0.32$ & 0.98 & balanced \\
+    051 & $-90$ & 10 & $-93.9$ & $-0.16$ & $0.00$  & 1.16 & balanced \\
+    052 & $-90$ & 30 & $-93.6$ & $-0.68$ & $-0.48$ & 1.46 & balanced \\
+    053 & $+90$ & 30 & $+84.5$ & $+1.05$ & $+0.80$ & 0.81 & fell \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The heading changed by 84.5--93.9\textdegree{}: the left turns stopped
+3.3--5.5\textdegree{} short of 90\textdegree{} and the right turns went
+3.6--3.9\textdegree{} past it (\cref{tab:turn-results}). Although only a turn
+was commanded, the estimated position moved in every run, and the direction
+followed the direction of the turn: forwards in the left turns, by up to
+0.42 and 1.05\,m, and backwards in the right turns, by up to 0.16 and
+0.68\,m. At 30\,\textdegree/s the movement was larger than at
+10\,\textdegree/s in both directions (\cref{fig:turns}). In run 053, a left
+turn at 30\,\textdegree/s, the robot kept moving forwards after the turn and
+fell forwards 1.3\,s after the turn command ended. The other three runs kept
+their balance. While standing still before the turns, the pitch spread was
+0.81--1.46\textdegree, similar to the ToF-on drive tests.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{turns}
+  \caption{Turn tests 050--053, ToF on, time from the start of the turn. Top:
+  heading change by the robot's gyro, with the commanded $\pm$90\textdegree{}
+  dashed. Middle: Kalman position, positive forwards. Bottom: pitch. Run 053
+  ends where it fell (cross); its pitch leaves the panel as it falls.}
+  \label{fig:turns}
+\end{figure}

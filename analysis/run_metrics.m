@@ -32,6 +32,19 @@ function m = run_metrics(run)
 %     overshoot_m        furthest past the commanded distance (estimate)
 %     yaw_deg, yaw_error_deg, overshoot_deg   heading change by the robot's
 %                        gyro, positive left
+%     cmd_speed_mps      largest reference speed during the move (signed)
+%     ref_lead_max_m     largest |reference - estimate| after the move started
+%     end_speed_mps      mean estimated speed over the end window: not ~0
+%                        means the robot had not settled when the run ended
+%     pos_dev_max_m      largest |estimate - start| after the move started,
+%                        signed (positive forward)
+%     fell_after_s       from the end of the move (the halt arriving) to the
+%                        first sample that is not balancing; NaN if none
+%   Drive and turn, still phase before the move ("pre", about 2 s)
+%     pre_pitch_std_deg  pitch spread
+%     pre_kf_std_mm      spread of the Kalman position
+%     pre_tof_std_mm, pre_tof_n   spread of the ToF position and how many
+%                        valid ToF measurements it is from
 
 T = run.T;
 b = run.bal;
@@ -56,7 +69,9 @@ names = ["pitch_std_deg" "pitch_max_deg" "pitch_offset_deg" "duty_rms" ...
     "kf_std_mm" "kf_drift_mm" "sway_period_s" "sway_amp_mm" "yaw_std_deg" ...
     "yaw_drift_deg" "commanded" "move_time_s" "ref_travel_m" "kf_travel_m" ...
     "tof_travel_m" "kf_error_m" "tof_error_m" "overshoot_m" "yaw_deg" ...
-    "yaw_error_deg" "overshoot_deg"];
+    "yaw_error_deg" "overshoot_deg" "cmd_speed_mps" "ref_lead_max_m" ...
+    "end_speed_mps" "pre_pitch_std_deg" "pre_kf_std_mm" "pre_tof_std_mm" ...
+    "pre_tof_n" "pos_dev_max_m" "fell_after_s"];
 for n = names
     m.(n) = NaN;
 end
@@ -140,6 +155,29 @@ if height(tof) >= 10
     if ~isempty(tofStart) && ~isempty(tofEnd)
         m.tof_travel_m = median(tofEnd) - median(tofStart);
     end
+end
+mv = find(T.phase == "move");
+[~, i] = max(abs(T.ref_v_mps(mv)));
+m.cmd_speed_mps = T.ref_v_mps(mv(i));
+after = moveStart:balIdx(end);
+after = after(b(after));
+m.ref_lead_max_m = max(abs(T.ref_x_m(after) - T.kf_x_m(after)));
+m.end_speed_mps = mean(T.kf_v_mps(endIdx), 'omitnan');
+dev = T.kf_x_m(after) - x0;
+[~, i] = max(abs(dev));
+m.pos_dev_max_m = dev(i);
+if ~isempty(settleStart)
+    down = find(~b & (1:height(T))' > moveStart, 1);
+    if ~isempty(down)
+        m.fell_after_s = t(down) - t(settleStart);
+    end
+end
+m.pre_pitch_std_deg = std(T.pitch_deg(pre), 1);
+m.pre_kf_std_mm = 1000 * std(T.kf_x_m(pre), 1);
+preTof = run.tof.pos(~isnan(run.tof.pos) & run.tof.t >= t(pre(1)) & run.tof.t <= t(preEnd));
+m.pre_tof_n = numel(preTof);
+if numel(preTof) >= 10
+    m.pre_tof_std_mm = 1000 * std(preTof, 1);
 end
 % From the last standing sample, so the start of the move is included
 path = yaw(preEnd:balIdx(end)) - yaw(preEnd);

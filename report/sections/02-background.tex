@@ -1,1 +1,124 @@
+\section{Background}\label{sec:background}
 
+\subsection{The Segway System}
+
+\subsection{Inverted Pendulum}
+
+\subsection{Mechanical Dynamics}
+    \subsubsection{Translational Motion}
+    \subsubsection{Rotational Motion}
+    \subsubsection{Moment of Inertia}
+
+  \subsection{Lagrangian Mechanics}
+
+    Lagrangian mechanics is an energy-based formulation of classical mechanics, alternative to typically Newtonian mechanics. \\
+    Unlike Newtonian mechanics, which considers the forces acting on individual bodies, the Lagrangian approach provides a systematic way of describing systems with multiple interconnected bodies. \\
+    \\
+    Lagrangian mechanics describes a mechanical system as a pair (M, $\mathcal{L}$) consisting of a configuration space M and a smooth function $\mathcal{L}$ within that space called a Lagrangian. \\
+    The configuration space describes all possible configurations of the system, while the Lagrangian describes its dynamics. \\
+    \\
+    The Lagrangian is defined as the difference between the total kinetic energy and the total potential energy of the system
+    \[
+      \refstepcounter{equation}
+        \mathrm{
+          \mathcal{L} \coloneq E_K - E_P  
+        }
+      \tag{\theequation}
+      \label{eq:lagrangian}
+    \]
+    where $\text{E}_\text{K}$ represents the total kinetic energy from \ref{eq:translational_energy} and \ref{eq:rotational_energy} and $\text{E}_\text{P}$ represents the total potential energy from \ref{eq:potential_energy}.
+
+    \subsubsection{Generalized Coordinates}
+
+      In classical mechanics, the configuration of a mechanical system can be described using a set of independent variables known as generalized coordinates. \\
+      These coordinates describe the position and orientation of the system and are chosen to represent its degrees of freedom
+      \[
+        \refstepcounter{equation}
+          \mathrm{
+            \underline{q} =
+              \begin{bmatrix}
+                \mathrm{q_1} \\
+                \mathrm{q_2} \\
+                \vdots \\
+                \mathrm{q_n}
+              \end{bmatrix}
+          }
+          \tag{\theequation}
+        \label{eq:generalized_coordinates}
+      \]
+      where each q in (\ref{eq:generalized_coordinates}) represent an independent coordinate. \\
+      The corresponding generalized velocities are given by the time derivatives of these coordinates
+      \[
+        \refstepcounter{equation}
+          \mathrm{
+            \underline{\dot{q}} =
+              \begin{bmatrix}
+                \dot{\mathrm{q_1}} \\
+                \dot{\mathrm{q_2}} \\
+                \vdots \\
+                \dot{\mathrm{q_n}}
+              \end{bmatrix}
+          }.
+          \tag{\theequation}
+        \label{eq:generalized_velocitys}
+      \]
+
+    \subsubsection{Kinetic Energy}
+
+      Kinetic energy of an object is the form of energy that it possesses due to its motion. \\
+      For a rigid body, the kinetic energy consists of translational and rotational contributions. \\
+      The translational contribution describes the motion of the centre of mass, whereas the rotational contribution describes the bodys rotation about its centre of mass. \\
+      \\
+      The translational kinetic energy describes the motion of of a body about its centre of mass and is given by
+      \[
+        \refstepcounter{equation}
+          \mathrm{
+            E_{K_{trans}} \coloneq \frac{1}{2} \, m \, \underline{\dot{x}^T_{cm}} \, \underline{\dot{x}_{cm}}
+            }
+          \tag{\theequation}
+        \label{eq:translational_energy}
+      \]
+      where $\underline{\dot{\text{x}}}$ is the velocity vecotor of its center of mass and m is the mass of the body. \\
+      The rotational kinetic energy describes the rotation of a body about its centre of mass and is given by
+      \[
+        \refstepcounter{equation}
+          \mathrm{
+            E_{K_{rot}} \coloneq \frac{1}{2} \, \underline{\underline{I_{cm}}} \, \underline{\dot{\theta}}^T \, \underline{\dot{\theta}}
+            }
+          \tag{\theequation}
+        \label{eq:rotational_energy}
+      \]
+      where $\underline{\dot{\theta}}$ represents the angular velocity vector and $\underline{\underline{\text{I}_{\text{cm}}}}$ is the inertia tensor. \\
+
+    \subsubsection{Potential Energy}
+
+      Potential energy is the energy of an object or system due to the bodys position relative to other objects within a conservative force field. \\
+      For a system consisting of n bodies the gravitational potential energy of the bodys is expressed as
+      \[
+        \refstepcounter{equation}
+          \mathrm{
+            E_{P} \coloneq \sum_{k=1}^{n} m_k \, g \, z_k 
+            }
+          \tag{\theequation}
+        \label{eq:potential_energy}
+      \]
+      where z is the vertical height of its centre of mass relative to a chosen reference level, m is the mass of its body and g is the gravitational acceleration.
+
+    \subsubsection{Euler--Lagrange Equations}
+ 
+    Euler--Lagrange equations are a system of second-order ordinary differential equations derived with the Lagrangian defined in \ref{eq:lagrangian}. \\
+      For a system with q as defined in \ref{eq:generalized_coordinates} then the Euler--Lagrange equations with external forcing and Reylight dissipation are given by
+      \[
+        \refstepcounter{equation}
+          \mathrm{
+            \partial_{t \, , \, \dot{q}_k} \mathcal{L} - \partial_{q_k} \mathcal{L} + \partial_{\dot{q}_k} \mathcal{F} = Q_{q_k}
+            }
+          \tag{\theequation}
+        \label{eq:euler_lagrange}
+      \]
+      where Q represents the generalized external force acting on the system, and $\mathcal{F}$ is the Rayleigh dissipation function which gives damping force to the system in the equations.
+
+\subsection{Control Theory}
+    \subsubsection{State-Space Representation}
+    \subsubsection{System Stability}
+    \subsubsection{Linear Quadratic Regulator}
