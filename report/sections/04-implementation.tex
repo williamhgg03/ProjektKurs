@@ -72,6 +72,345 @@ The IMU is, however, not held rigidly in its compartment; what this may mean for
 \end{figure}
 
 
+\subsection{Electronics}\label{sec:electronics}
+% Power wiring as described by Viktor; pins from the PIN BLOCK in SegwayCode/src/main.rs, which is the same as in the firmware used for the tests (commit 46a1da5).
+
+The electronics consist of ready-made modules connected to an Arduino Nano ESP32 (\cref{fig:electronics}).
+There is no circuit board of our own: the supply and ground cables are soldered directly to the modules.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+      font=\small,
+      box/.style={draw, rounded corners=2pt, align=center, minimum width=3.1cm, minimum height=0.85cm, fill=white},
+      pwr/.style={-{Stealth[length=2mm]}, very thick, red!70!black},
+      sig/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, blue!60!black},
+      ctrl/.style={-{Stealth[length=2mm]}, blue!60!black},
+      lbl/.style={font=\footnotesize, fill=white, inner sep=1.5pt},
+    ]
+    % Supplies
+    \node[box] (bank) at (0,0) {power bank};
+    \node[box] (pd) at (0,-1.7) {USB-C PD trigger};
+    \node[box] (bat) at (0,-5.5) {battery holder\\6 $\times$ AA};
+    % Control and drive
+    \node[box, minimum height=1.4cm] (mcu) at (5,-1.7) {Arduino Nano\\ESP32};
+    \node[box] (drv) at (5,-5.5) {motor driver\\TB6612FNG};
+    % Peripherals
+    \node[box] (imu) at (10.4,0) {IMU\\MPU-6050};
+    \node[box] (tof) at (10.4,-1.25) {distance sensor\\VL53L4CX};
+    \node[box] (led) at (10.4,-2.5) {LED strip\\WS2812};
+    \node[box] (buz) at (10.4,-3.75) {piezo buzzer};
+    \node[box] (mot) at (10.4,-5.5) {two gear motors};
+    % Power
+    \draw[pwr] (bank) -- (pd);
+    \draw[pwr] (pd) -- (mcu);
+    \draw[pwr, -] (2.4,-1.7) -- (2.4,1) -- node[lbl, above=1pt] {5\,V} (12.7,1) -- (12.7,-2.5);
+    \fill[red!70!black] (2.4,-1.7) circle (2pt);
+    \draw[pwr] (12.7,0) -- (imu.east);
+    \draw[pwr] (12.7,-1.25) -- (tof.east);
+    \draw[pwr] (12.7,-2.5) -- (led.east);
+    \draw[pwr] (bat) -- node[lbl, above=1pt] {9\,V} (drv);
+    \draw[pwr] (drv) -- (mot);
+    % Signals
+    \draw[sig] ([yshift=4.5mm]mcu.east) -| (7.3,0) -- node[lbl, above] {I\textsuperscript{2}C} (imu.west);
+    \draw[sig] ([yshift=1.5mm]mcu.east) -| (7.6,-1.25) -- node[lbl, above] {I\textsuperscript{2}C} (tof.west);
+    \draw[ctrl] ([yshift=-1.5mm]mcu.east) -| (7.6,-2.5) -- node[lbl, above] {data} (led.west);
+    \draw[ctrl] ([yshift=-4.5mm]mcu.east) -| (7.3,-3.75) -- node[lbl, above] {PWM} (buz.west);
+    \draw[ctrl] (mcu) -- node[lbl, left=2pt] {PWM, direction} (drv);
+  \end{tikzpicture}
+  \caption{Electronics of the robot. Thick red lines are power and thin blue lines are signals. The common ground and the resistor between the buzzer and ground are not drawn.}
+  \label{fig:electronics}
+\end{figure}
+
+\subsubsection{Power supply}\label{sec:el-power}
+
+The robot has two separate power sources.
+The power bank supplies 5\,V to the microcontroller, the sensors and the LED strip when the robot is running.
+% TODO: confirm that the power bank is connected through the HUSB238 trigger board, set to 5 V.
+It is connected through a USB-C trigger board~\cite{adafruit-husb238}, which requests the voltage from the power bank.
+The motors are supplied by six AA batteries in series through the motor driver, nominally 9\,V.
+The large and rapidly changing current to the motors is thereby kept away from the supply of the microcontroller and the sensors.
+
+All grounds are connected to each other, including that of the battery holder, so that the control signals have the same reference on both sides of the motor driver.
+The voltage of the batteries is not measured.
+The firmware assumes that it is always 9\,V, so the motors become weaker than the controller expects as the batteries run down.
+
+\subsubsection{Signals}\label{sec:el-signals}
+
+The connections to the microcontroller are listed in \cref{tab:pins}.
+The two sensors use separate I\textsuperscript{2}C buses, so that reading the distance sensor never delays the IMU, and each has an interrupt pin that tells the microcontroller when a new measurement is ready.
+
+The motor driver has two channels, one for each motor.
+Each channel has two pins that set the direction and one PWM pin that sets the average voltage.
+A shared standby pin turns off both motors.
+It is low unless the microcontroller actively drives it, so the motors stay off while the microcontroller starts.
+
+The buzzer is a passive piezo element that needs no supply of its own.
+It is driven directly by a PWM pin of the microcontroller, with a resistor in series on its ground side that limits the current from the pin.
+% TODO: state the value of the resistor.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Connections to the microcontroller, with the pin names printed on the board and the GPIO numbers used in the firmware.}
+  \label{tab:pins}
+  \begin{tabular}{@{}llll@{}}
+    \toprule
+    Module          & Signal                        & Pin        & GPIO \\
+    \midrule
+    IMU             & I\textsuperscript{2}C data, clock   & D12, D10   & 47, 21 \\
+                    & interrupt                     & D11        & 38 \\
+    \addlinespace
+    Distance sensor & I\textsuperscript{2}C data, clock   & A4, A5     & 11, 12 \\
+                    & interrupt                     & D2         & 5 \\
+                    & shutdown                      & D8         & 17 \\
+    \addlinespace
+    Motor driver    & left motor: PWM, direction 1, 2  & A0, D4, D5 & 1, 7, 8 \\
+                    & right motor: PWM, direction 1, 2 & A1, D6, D7 & 2, 9, 10 \\
+                    & standby                       & D3         & 6 \\
+    \addlinespace
+    Buzzer          & PWM                           & A2         & 3 \\
+    LED strip       & data                          & A7         & 14 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Robot Firmware}\label{sec:firmware}
+% Adapted from SegwayCode/README.md and checked against SegwayCode/src.
+
+The Arduino Nano ESP32 is a board with the dual-core ESP32-S3 microcontroller~\cite{arduino-nanoesp32}.
+Its firmware is written in Rust with the standard library, on top of Espressif's ESP-IDF framework~\cite{esp-idf} and its real-time operating system FreeRTOS.
+It reads the sensors, keeps the robot balanced, and exchanges commands and measurements with the server (\cref{sec:server}) over WiFi.
+
+\subsubsection{Software architecture}\label{sec:fw-architecture}
+
+Balancing cannot wait for the network: the control loop has to run every 5\,ms, whereas a request over WiFi may take much longer or fail.
+The two tasks are therefore placed on separate processor cores (\cref{fig:fw-architecture}).
+Core~1 runs only the control loop and the readout of the distance sensor, while core~0 runs everything else, including the WiFi driver and the other system tasks of ESP-IDF.
+The work is divided into threads with fixed priorities (\cref{tab:fw-threads}).
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+      font=\small,
+      box/.style={draw, rounded corners=2pt, align=center, minimum width=4.4cm, minimum height=0.85cm, fill=white},
+      core/.style={draw, dashed, rounded corners=4pt, inner sep=8pt},
+      flow/.style={-{Stealth[length=2mm]}, thick},
+      lbl/.style={font=\footnotesize, align=center},
+    ]
+    % Core 0
+    \node[box] (cmd) at (0,0) {command thread\\(also designs the LQR gains)};
+    \node[box] (tel) at (0,-1.8) {telemetry thread};
+    \node[box] (snd) at (0,-3.6) {buzzer and LED threads};
+    % Core 1
+    \node[box] (ctl) at (8.2,-0.9) {control thread, 200\,Hz};
+    \node[box] (tof) at (8.2,-3.6) {distance sensor thread};
+    \node[core, fit=(cmd)(tel)(snd), label={[font=\small\bfseries]above:Core 0: network}] (c0) {};
+    \node[core, fit=(ctl)(tof)(cmd.north -| ctl)(snd.south -| ctl), label={[font=\small\bfseries]above:Core 1: control}] (c1) {};
+    % Between the cores
+    \draw[flow] (cmd.east) -- node[lbl, above, sloped] {command, gains} (ctl.west |- 0,-0.65);
+    \draw[flow] (ctl.west |- 0,-1.15) -- node[lbl, below, sloped] {measurements} (tel.east);
+    \draw[flow] (tof) -- node[lbl, right] {range} (ctl);
+    % Outside
+    \node[box, minimum width=2.6cm] (srv) at (0,-5.9) {server};
+    \node[box, minimum width=4.4cm] (hw) at (8.2,-5.9) {IMU, distance sensor,\\motor driver};
+    \draw[flow, {Stealth[length=2mm]}-{Stealth[length=2mm]}] (c0.south) -- node[lbl, right] {WiFi} (srv);
+    \draw[flow, {Stealth[length=2mm]}-{Stealth[length=2mm]}] (c1.south) -- node[lbl, right] {I\textsuperscript{2}C, PWM} (hw);
+  \end{tikzpicture}
+  \caption{Structure of the robot firmware. The cores only exchange data in ways that never make the control thread wait.}
+  \label{fig:fw-architecture}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Threads in the robot firmware. A thread with a higher priority interrupts those with a lower priority on the same core.}
+  \label{tab:fw-threads}
+  \begin{tabular}{@{}cllc@{}}
+    \toprule
+    Core & Thread          & Work                                                     & Priority \\
+    \midrule
+    1    & control         & reads the IMU, estimates the state, drives the motors    & 20 \\
+    1    & distance sensor & reads the time-of-flight sensor                          & 10 \\
+    0    & telemetry       & uploads measurements every 250\,ms                       & 5 \\
+    0    & buzzer          & plays status tunes and music                             & 4 \\
+    0    & sound and LED   & fetch notes and LED frames, draw the LED strip           & 3 \\
+    0    & command (main)  & fetches commands, designs the LQR gains                  & 1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The cores share a small set of values, such as the latest command and the latest gains.
+Like the signals in the hand controller, each holds only the newest value.
+If core~0 happens to be writing a value when the control thread wants to read it, the control thread keeps the value it already has instead of waiting.
+The control thread also never writes log messages or allocates memory, since both can take an unpredictable amount of time.
+
+\subsubsection{Control loop}\label{sec:fw-control-loop}
+
+The loop is clocked by the MPU-6050 itself, which signals on an interrupt pin each time a new sample is ready, 200 times per second.
+In each cycle the control thread
+\begin{enumerate}
+  \item reads the accelerometer and the gyroscope;
+  \item updates the complementary filter, which gives the pitch angle;
+  \item processes a new distance measurement, if there is one;
+  \item fetches the latest command and gains, and updates the safety mode;
+  \item updates the Kalman filter and computes the motor voltages with the LQR; and
+  \item sets the motor outputs and, in every fourth cycle, saves a sample for the server.
+\end{enumerate}
+In the test runs in \cref{sec:results}, steps 2--5 and the motor outputs took 0.8\,ms (median) and at most 1.8\,ms of the 5\,ms available, and the loop ran at 199.9\,Hz on average.
+% loop_us and rate_hz over the 17 364 telemetry samples in analysis/data/run_*.csv (every fourth cycle).
+% loop_us starts after the IMU read, which takes about 0.4 ms (imu.rs).
+
+The IMU is mounted on its side, so its axes are first mapped to those of the robot and a fixed offset is added to the pitch angle.
+At start-up, the robot has to be still for 2\,s while the bias of the gyroscope is measured.
+If the readings vary too much, the robot was moved, and the measurement is repeated.
+
+\paragraph{Motor output.}
+The voltage from the balance controller is divided by the 9\,V motor supply to give a duty cycle, which the TB6612FNG motor driver receives as a 20\,kHz PWM signal, above the range of hearing.
+Small duty cycles do not turn the wheels because of static friction, so without compensation the robot hunts back and forth around its position.
+The friction was measured with the wheels in the air: a wheel started to turn at a duty cycle of 0.057--0.073, and a turning wheel stopped at 0.037--0.044, depending on the wheel and the direction.
+A non-zero duty cycle $u$ is therefore mapped to
+\begin{equation}
+  u' = \operatorname{sgn}(u)\,\bigl(u_0 + (1 - u_0)\,|u|\bigr),
+  \label{eq:fw-deadband}
+\end{equation}
+where the deadband $u_0$ is the duty cycle at which that wheel stops in that direction, plus a margin of 0.004.
+
+\paragraph{Safety modes.}
+The firmware has six safety modes, and the motors run in only one of them (\cref{tab:fw-modes}).
+A lost connection does not stop the motors, since that would make the robot fall.
+If the robot has not reached the server for 1\,s, it instead sets the commanded speed and turn rate to zero and keeps balancing on the spot.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{Safety modes of the robot. The motors are only on in the balancing mode.}
+  \label{tab:fw-modes}
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Mode        & Meaning                                  & Left when \\
+    \midrule
+    Calibrating & measuring the gyroscope bias             & the bias has been measured \\
+    Disabled    & turned off from the web page             & it is enabled \\
+    Armed       & waiting to be lifted upright             & the pitch is within 5\textdegree{} of upright \\
+    Balancing   & the balance controller runs the motors   & the pitch exceeds 45\textdegree{} \\
+    Fallen      & the robot has tipped over                & it is lifted upright again \\
+    Fault       & the IMU or the motor driver has failed   & it is disabled from the web page \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsubsection{Distance measurement}\label{sec:fw-tof}
+
+The VL53L4CX is read with the manufacturer's driver, written in C~\cite{st-stsw-img029}.
+The driver processes each measurement on the microcontroller, which takes several milliseconds and does not fit in a 5\,ms control cycle.
+It therefore runs in its own thread with a lower priority, so that the control thread can interrupt it at any time, and the sensor has its own I\textsuperscript{2}C bus.
+With a measurement time of 20\,ms, the sensor delivered about 50 measurements per second in the test runs.
+% README says ~40 Hz. The logs have 49.0-50.2 distinct tof_t_us per second; telemetry is 50 Hz, so this is a lower bound.
+
+The sensor is fixed to the body, so it moves and tilts with it.
+It faces backwards and sits $l_s = 0.147$\,m above the wheel axle.
+The horizontal distance $D$ from the axle to the wall is therefore calculated from the measured range $r$ and the mean pitch angle $\theta_b$ during the measurement as
+\begin{equation}
+  D = r \cos\theta_b - l_s \sin\theta_b .
+  \label{eq:fw-wall-distance}
+\end{equation}
+
+A measurement is rejected if the sensor reports a weak signal or a high uncertainty, if the robot leans more than 20\textdegree{}, or if the pitch changed by more than 2\textdegree{} while it was made.
+A sudden jump in distance is only accepted once a second measurement confirms it.
+The range is also limited by the floor, which enters the 18\textdegree{} field of view of the sensor at about 1.1\,m when the robot stands upright.
+With a 10\,\% margin, only walls within about 1\,m can be used.
+
+\subsubsection{State estimation and balance control}\label{sec:fw-balance}
+
+The balance controller is the LQR described in \cref{sec:bg-lqr}, acting on the state estimated by the Kalman filter in \cref{sec:bg-estimation}.
+The model is discretised at the 200\,Hz rate of the loop.
+
+\paragraph{Gain design.}
+The weights follow Bryson's rule \eqref{eq:bg-bryson} and are set by five limits, which can be changed on the web page while the robot runs.
+The default limits are a position error of 0.3\,m, a pitch of 20\textdegree{}, a speed error of 0.5\,m/s, a pitch rate of 150\,\textdegree/s and a motor voltage of 9\,V.
+Each time they change, the robot solves the Riccati equation \eqref{eq:bg-dare} itself, with a structure-preserving doubling algorithm~\cite{chu2004structure}.
+This is done on core~0, since it takes too long for a control cycle, and the new gains are used only if they make the closed loop \eqref{eq:bg-closed-loop} stable.
+
+\paragraph{Kalman filter.}
+An early version of the filter used the raw accelerometer signal, after subtracting the acceleration that the model predicted from the motor voltage.
+The real motors were weaker than the model assumed, so the filter read the missing acceleration as a tilt, and the robot fell over.
+The filter now uses the pitch angle from the complementary filter, with a time constant of 0.5\,s, which does not depend on the motor model.
+The uncertainty of the motors is described by the process noise, as an error in the voltage of each wheel with a standard deviation of $2\,\mathrm{V} + 3\,|\mathrm{V_i}|$, where $\mathrm{V_i}$ is the voltage applied to that wheel.
+
+A distance measurement is about 25\,ms old when it is used, so it is compared with where the robot was when the measurement was made.
+It is ignored if it differs from the prediction by more than three standard deviations.
+After five such measurements in a row, the filter has to decide what is wrong.
+If the robot has turned more than 10\textdegree{}, or the difference is larger than 0.15\,m, the sensor is assumed to see another surface, and the estimated position of the wall is changed.
+Otherwise the robot is assumed to have drifted or been pushed, and its estimated position is corrected instead.
+The distance measurements can also be turned off in the filter, and the position is then estimated by dead-reckoning alone.
+
+\paragraph{Delay compensation.}
+The low-pass filter in the MPU-6050 delays the readings by about 5\,ms~\cite{mpu6050-registers}, which is one control cycle.
+In simulation, this was enough to make an earlier, more aggressive tuning unstable when the motors were faster than modelled.
+The Kalman filter therefore estimates the state at the time of the reading, and the model then predicts it one cycle forward, using the voltage applied since, before the LQR uses it.
+
+\paragraph{Driving.}
+A drive command gives a forward speed, limited to 0.3\,m/s, and a turn rate, limited to 90\,\textdegree/s.
+They move the reference in \eqref{eq:bg-control-law}, with the acceleration limited to 0.5\,m/s\textsuperscript{2}.
+When the command ends, the reference stops and the robot holds its position.
+The reference is kept within 0.15\,m of the estimated position, so that a robot that is held back does not rush off when it is released.
+
+\paragraph{Tests in simulation.}
+The controller and the filter do not depend on the hardware, so the same code can be run on a computer against a simulation of the nonlinear model with sensor noise, sensor delay and the 9\,V limit.
+The simulated robot kept its balance in all tested cases, with
+\begin{itemize}
+  \item a body mass and size between 0.8 and 1.2 times the modelled values, combined with sensor delays of 1--9\,ms; and
+  \item motors with 0.4--1.6 times the modelled torque and 0--3 times the modelled rotor inertia, combined with sensor delays of 3--7\,ms.
+\end{itemize}
+The default limits and the noise levels of the filter were chosen with these simulations.
+% SegwayCode/host_tests/controller.rs, all 19 tests pass: robust_to_delay_and_model_errors, robust_to_motor_errors.
+
+\subsubsection{Communication and memory}\label{sec:fw-communication}
+
+The robot starts all communication itself, over HTTP, so the server does not need to know its address.
+It joins the WiFi network in the same way as the hand controller (\cref{sec:hand-controller}).
+To receive a new command without delay, it uses \emph{long polling}: it sends the version number of the command it already has, and the server waits with the answer until there is a newer one, for at most 10\,s.
+
+Measurements are saved 50 times per second and sent in batches every 250\,ms.
+Each sample contains the sensor readings, the estimated state, the reference, the motor outputs and the timing of the loop.
+If the server cannot be reached, the newest 250 samples, 5\,s of data, are kept and older ones are dropped.
+
+The internal memory of about 330\,KB was not enough for all of this, and the robot restarted when it ran out.
+The 8\,MB of external memory on the board is therefore used for large blocks of data, and the buffer for the measurements is reserved once at start-up and never grows.
+The thread stacks stay in the faster internal memory, so that the control loop is not affected.
+
+\subsubsection{Sound and light}\label{sec:fw-sound-light}
+
+A buzzer plays a short tune for each important event, such as a finished calibration, a lost connection, a fall or a fault, so that the state of the robot can be heard without a computer.
+It can also play notes and melodies sent from a web page.
+The buzzer can only make one tone at a time, so the notes of a chord are played in quick succession, 20\,ms each.
+
+A strip of WS2812 LEDs shows either a pattern set on a web page or the distance to the wall, as a colour or as a bar.
+The robot draws the distance itself, so this does not depend on the delay of the network.
+
+\subsection{Server}\label{sec:server}
+
+The server connects the robot to its users.
+It is a Rust program built on the web framework axum~\cite{axum} that runs on a computer on the network, and it provides the web pages and stores the measurements.
+There is one page for controlling the robot, one for the LED strip and one for playing music on the buzzer.
+
+On the control page the motors are enabled, the robot is driven with buttons or the keyboard, the LQR limits are changed and the measurements are followed live.
+The page repeats its drive command while a button is held, and the server stops the robot if no command has arrived for 1\,s, for example because the page was closed.
+The hand controller uses the same interface.
+All measurements are also written to a file for later analysis.
+
+\subsubsection{Test runner}\label{sec:test-runner}
+
+The tests in \cref{sec:results} were made with a test runner in the server, so that every run was made in the same way.
+It has three kinds of test: driving a set distance at a set speed, turning a set angle at a set rate, and standing still for a set time.
+In a drive or turn test the robot stands still, moves and stands still again, and the positions before and after the move are averaged over 1\,s.
+
+Each measurement carries the version number of the command that the robot was following.
+The start and the end of the move can therefore be found exactly in the data, whatever the delay of the network.
+The distance sensor is measured and logged even when the Kalman filter does not use it, so it can be used to check the estimated position.
+While a test runs, the server refuses drive commands and changes to the settings, and the test is aborted if the robot falls, if the measurements stop arriving or if the user stops it.
+
 \subsection{Hand Controller}\label{sec:hand-controller}
 % Describes the firmware on the touch-controller branch (esp32-S3/src/bin), not the older stub on main.
 
