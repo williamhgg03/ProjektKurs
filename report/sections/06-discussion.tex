@@ -9,3 +9,117 @@ field of view of the VL53L4CX limits angular resolution (about 20 directions
 per revolution).
 Placement of the MPU could should be discussed, as it would likely be better 
 placed closer to the rotation axis (reduces impact of tilt on the accelerometer).]}
+
+\subsection{Driving accuracy}\label{sec:discussion-drive}
+
+The drive tests in \cref{sec:results-drive} show that the robot can drive a
+set distance slowly with the estimate close to the command, but they do not
+show why it overshoots at higher speeds or why it sways more when the ToF is
+used in the balance controller. The explanations below are hypotheses; none of them
+was tested.
+
+\paragraph{The reference limit.}
+The balance controller keeps the position reference within 0.15\,m of the estimate,
+so that a robot that is held back does not build up a large position error
+and race off when it is released. The limit acts at every step and in both
+directions. When the robot lags behind the ramp, the reference is held back,
+and the distance it loses is not made up later; when the robot overshoots
+while braking, the reference is pulled along with it, and the balance controller then
+holds the robot at the new reference instead of bringing it back. This fits
+the five runs in which the limit was reached, and only those, ending with a
+reference travel different from the command, for example run 043, whose
+reference ended 0.15\,m past the commanded 0.5\,m. If so, the limit should
+only act while a drive command is active, or only against the direction of
+travel, and the ramps at 0.3\,m/s should be gentler, so that the robot can
+follow them.
+
+\paragraph{Sway with the ToF.}
+The stand-still test changes how the larger sway with the ToF should be read.
+In run 020 the ToF was on for 60\,s and the pitch spread was
+0.27\textdegree, no more than without it (0.30\textdegree{} in run 021).
+That run used the earlier firmware, with one deadband value for both wheels.
+Every ToF-on run made with the per-wheel deadband table swayed:
+1.4--2.3\textdegree{} in the still phases of the drive tests and
+0.8--1.5\textdegree{} in those of the turn tests. So the sway does not
+follow from using the ToF alone. One candidate is the per-wheel deadband
+table, or the way it acts together with the ToF corrections. Another is that
+the ToF-on drive and turn runs were made late in a long session, for example
+at a lower battery voltage, which was not logged. Within the ToF path, the
+delay of the measurement could, if it is not fully compensated, bring position
+corrections late and reduce the damping of the position loop, and the weight
+the filter gives the ToF (its sigma is taken as at least 3\,mm) passes the
+noise of the ToF, and its errors, into the estimated speed. The ToF distance
+is computed from the range and the estimated pitch, with the sensor about 0.15\,m
+above the wheel axle, so an error of 1\textdegree{} in the pitch moves it by about
+3\,mm. The drive-test comparison is also weak in itself: the ToF-on runs were
+made at other distances from the wall and at only two speeds, and each still
+phase is only about 2\,s long. Repeating the 60\,s stand-still test with the
+ToF on and off, with both deadband settings, at the same place, would tell
+these apart.
+
+\paragraph{Dead-reckoning.}
+Without wheel encoders the estimated position comes from the motor model,
+driven by the commanded voltages, so any error in that model, such as the
+deadband, friction, the battery voltage or a difference between the two
+wheels, adds up over the distance. That the estimate ended further back than
+the ToF in all five runs that could be compared suggests a bias of this kind,
+and the static test of the ToF makes a scale error in its readings less
+likely, but five runs are too few to rule out errors that only arise while the
+robot tilts and moves. In the
+first 0.1\,m of runs 041 and 042 the two also disagreed by up to 4\,cm before
+coming closer again, which could be the model moving the estimate before the
+wheels overcome static friction and gear backlash, or the pitch compensation
+of the ToF while the robot leans into the move. Run 038 shows that ToF
+readings that pass the validity checks can still be wrong by 0.2\,m, at least
+near the 1\,m limit, possibly because part of the sensor's cone of view hits a
+surface other than the wall.
+
+\paragraph{Limitations.}
+Each condition was run once, and speed, distance and the ToF setting were
+not varied independently. The ToF was not checked against another measurement
+during the runs, and it covers only 7 of the 15 runs. The settle time of 3\,s was too short for
+five runs, so their end values include some of the motion that was still
+going on. All runs were made in one session, after one power-on.
+Repeating each condition three times or more, switching the ToF on and off at
+the same place, settling for 5\,s and checking the end positions with a tape
+measure would make these results firmer.
+
+\subsection{Turning}\label{sec:discussion-turn}
+
+In the turn tests (\cref{sec:results-turn}) the robot moved although only a
+turn was commanded, forwards in the left turns and backwards in the right
+turns, more at 30 than at 10\,\textdegree/s, and in run 053 it fell. Earlier
+turn tests, not reported here, showed the same pattern. The position during a
+turn is only the estimate, so the size of the movement is uncertain, but the
+fall is not. The explanations below are hypotheses that were not tested.
+
+\paragraph{A tilted IMU.}
+The IMU is not mounted rigidly. If it is tilted sideways, the gyro axis used
+for the pitch rate also picks up a part of the yaw rate, given by the sine of
+the tilt angle, and the sign of this error depends on the direction of the
+turn. The false pitch rate goes into the pitch estimate, the balance controller
+then holds the robot at a pitch that is slightly wrong, and the robot
+accelerates in one direction, which is the pattern seen. At rest the
+accelerometer measured a sideways component of 0.019--0.057\,g in the
+reported runs, which would correspond to a sideways tilt of
+1.0--3.1\textdegree, or 1.8--5.3\,\% of the yaw rate: 0.5--1.6\,\textdegree/s
+at 30\,\textdegree/s. The value changed from run to run, which fits a mount
+that moves. The accelerometer is, however, not calibrated exactly (it reads
+1.06--1.07\,g along the vertical axis at rest), so part of the sideways component
+may be an offset rather than a tilt. Whether an error of this size is enough
+to explain the movement, and the fall in run 053, is not known. The yaw rate
+measured while standing still varied with a standard deviation of
+12--18\,\textdegree/s while the heading changed by only a few degrees, which
+may also come from the loose mount, or from a real, fast yaw wobble of the
+body. Mounting the IMU rigidly and checking that it is level would remove
+most of this coupling; any tilt left could then be measured, for example by
+turning the standing robot by hand, and corrected in software.
+
+\paragraph{Friction in the wheels.}
+In a turn on the spot the wheels turn slowly in opposite directions, and at
+10\,\textdegree/s each wheel rim moves at only about 0.7\,cm/s (2\,cm/s at
+30\,\textdegree/s), close to the deadband of the motors. If one wheel sticks while the other turns, the robot
+pivots about the stuck wheel, and the centre of the robot moves without the
+estimator, which has no wheel encoders, seeing it. This can move the robot by
+a few centimetres directly; it would explain the larger movements only if the
+balance controller amplifies the error.

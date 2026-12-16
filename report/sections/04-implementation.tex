@@ -30,7 +30,7 @@ The body is designed to house these components so that the centre of mass lies h
 
 A high centre of mass makes the robot fall more slowly when it starts to tilt.
 This is the same reason that a long stick is easier to balance on a fingertip than a short one: a longer inverted pendulum has slower dynamics, which leaves more time for corrective action~\cite{alvarezhidalgo2026passive}.
-A short pendulum can only be balanced if the controller reacts quickly enough, whereas a long one tolerates a longer delay before it can no longer be stabilised~\cite[Sec.~2.2]{kovacs2019virtual}.
+A short pendulum can only be balanced if the balance controller reacts quickly enough, whereas a long one tolerates a longer delay before it can no longer be stabilised~\cite[Sec.~2.2]{kovacs2019virtual}.
 For the robot, this means that the motors do not have to react as quickly to keep it upright.
 
 For these reasons the robot was designed to hold the powerbank in an upright position, with the battery pack mounted below it. 
@@ -61,7 +61,8 @@ The cause has not been verified, but a likely explanation is that the final vers
 % TODO: name the print settings that differed (e.g. layer height) if they are known.
 
 The first version also has no places to mount the lighter components.
-In the final design, built-in compartments for the microcontroller, the USB-C PD trigger, the IMU and the distance sensor were added on one of the large sides of the body, so that each component has a fixed position.
+In the final design, built-in compartments for the microcontroller, the USB-C PD trigger, the IMU and the distance sensor were added on one of the large sides of the body, so that each component has its own place.
+The IMU is, however, not held rigidly in its compartment; what this may mean for the turns is discussed in \cref{sec:discussion-turn}.
 
 \begin{figure}[htbp]
   \centering
@@ -76,15 +77,15 @@ In the final design, built-in compartments for the microcontroller, the USB-C PD
 
 The hand controller is a Waveshare ESP32-S3-Zero~\cite{waveshare-esp32s3zero} connected to a round 1.28-inch touch display~\cite{waveshare-touchlcd128}.
 The display has $240 \times 240$ pixels and is driven by a GC9A01 controller over SPI, and its touch panel is read through a CST816S chip over I\textsuperscript{2}C.
-The screen shows four arrow buttons, and while one of them is held the controller sends drive commands over WiFi to the project server, which passes them on to the robot.
-The controller uses the same interface as the web page and never talks to the robot directly, so the robot firmware did not have to be changed to support it.
+The screen shows four arrow buttons, and while one of them is held the hand controller sends drive commands over WiFi to the project server, which passes them on to the robot.
+The hand controller uses the same interface as the web page and never talks to the robot directly, so the robot firmware did not have to be changed to support it.
 
 \subsubsection{Software architecture}
 
 The firmware is written in Rust without the standard library, on top of the \texttt{esp-hal} hardware abstraction layer and Embassy~\cite{embassy}, an asynchronous executor for embedded systems.
 Instead of threads, each task (\cref{tab:controller-tasks}) is an \texttt{async} function that runs until it has to wait for a timer, a network packet or another task, and then hands the processor over to the next task that is ready.
 At start-up the CPU clock is set to 240\,MHz~\cite{esp32s3-datasheet} and a heap is created for the WiFi driver.
-The display and touch tasks are spawned first, so that the screen works before, and without, a network connection; the drive task is spawned once the controller has an IP address.
+The display and touch tasks are spawned first, so that the screen works before, and without, a network connection; the drive task is spawned once the hand controller has an IP address.
 
 \begin{table}[htbp]
   \centering
@@ -142,13 +143,13 @@ A full frame takes about 23\,ms to send, whereas an update of the $24 \times 24$
 
 Each button is a triangle from the centre of the screen to two of its corners, with an arrow on it, and turns from dark blue-grey to green while it is held.
 When the held button changes, only the old and the new button are redrawn, followed by the status dot in the centre, which drawing a button paints over.
-The dot shows how far the commands get, so that the controller can be diagnosed without a computer attached: it is red without WiFi or an IP address, yellow when WiFi is up but the server has not accepted the last command, and green when it has.
+The dot shows how far the commands get, so that the hand controller can be diagnosed without a computer attached: it is red without WiFi or an IP address, yellow when WiFi is up but the server has not accepted the last command, and green when it has.
 
 \subsubsection{Networking and drive commands}
 
 The network name, password and server address are not part of the source code.
 A build script reads them from a local file kept out of version control, or from environment variables, and compiles them into the firmware.
-If a user name for enterprise authentication is given, the controller joins a WPA2-Enterprise network such as eduroam, and otherwise a WPA2-Personal network such as a phone hotspot.
+If a user name for enterprise authentication is given, the hand controller joins a WPA2-Enterprise network such as eduroam, and otherwise a WPA2-Personal network such as a phone hotspot.
 
 A drive command is an HTTP \texttt{POST} to \texttt{/api/segway/drive} with a JSON body that gives a forward speed and a yaw rate.
 The up and down buttons ask for $\pm 0.15$\,m/s and the left and right buttons for $\pm 45^\circ$/s, the default values of the web page.
@@ -156,7 +157,7 @@ The server stops the robot if it has received no command for 1\,s, so while a bu
 Several commands in a row can thus be lost without the robot stopping.
 Before every send the task checks for a newer button state, so a command that failed is replaced by the current one rather than sent again.
 
-Since the controller is carried around and used over phone hotspots, the connection to the server was assumed to be unreliable.
+Since the hand controller is carried around and used over phone hotspots, the connection to the server was assumed to be unreliable.
 All commands share one TCP connection, and three rules keep it working.
 First, every connection attempt and request has a 3\,s timeout, since a request on a silently dead connection would otherwise wait forever.
 Second, a connection that has been idle for more than 5\,s is replaced before it is used, because hotspots and NAT routers drop idle connections without telling either end.

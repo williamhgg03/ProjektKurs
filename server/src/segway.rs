@@ -64,6 +64,8 @@ pub struct Command {
     /// Driving: turn rate (+ left). Reset by the dead-man timeout.
     pub yaw_rate_dps: f32,
     pub lqr: LqrTuning,
+    /// The robot's Kalman filter uses the ToF wall distance. Starts on when the server starts.
+    pub use_tof: bool,
 }
 
 /// The part of the command worth keeping across server restarts.
@@ -84,6 +86,7 @@ pub struct CommandUpdate {
     pub max_speed_mps: Option<f32>,
     pub max_pitch_rate_dps: Option<f32>,
     pub max_volts: Option<f32>,
+    pub use_tof: Option<bool>,
 }
 
 /// Driving input from the web page. Has to be repeated while held (see the dead-man timeout).
@@ -142,6 +145,7 @@ impl Command {
         Self {
             trim_deg: settings.trim_deg,
             lqr: settings.lqr,
+            use_tof: true,
             ..Default::default()
         }
     }
@@ -175,6 +179,9 @@ impl Command {
         }
         if let Some(v) = trim {
             self.trim_deg = v;
+        }
+        if let Some(v) = u.use_tof {
+            self.use_tof = v;
         }
         let t = &mut self.lqr;
         for (value, field) in [
@@ -256,7 +263,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Mode::Calibrating => "calibrating",
             Mode::Disabled => "disabled",
@@ -278,6 +285,9 @@ pub struct Sample {
     pub pitch_deg: f32,
     pub pitch_rate_dps: f32,
     pub yaw_rate_dps: f32,
+    /// Heading integrated on the robot since boot, + left. Missing from older firmware.
+    #[serde(default)]
+    pub yaw_deg: Option<f32>,
     pub target_deg: f32,
     pub u_left: f32,
     pub u_right: f32,
@@ -290,6 +300,12 @@ pub struct Sample {
     pub rate_hz: f32,
     pub dropped: u16,
     pub link_ok: bool,
+    /// Version of the command the robot acted on, missing from older firmware.
+    #[serde(default)]
+    pub cmd_version: Option<u64>,
+    /// Whether the robot's controller used the ToF, missing from older firmware.
+    #[serde(default)]
+    pub use_tof: Option<bool>,
 
     // Latest ToF wall measurement (firmware control/wall.rs). All missing from older firmware.
     /// Middle of the measurement window, microseconds since the chip booted. Repeats until
@@ -355,7 +371,7 @@ pub enum TofResult {
 }
 
 impl TofResult {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             TofResult::Valid => "valid",
             TofResult::SensorDown => "sensor_down",
@@ -373,7 +389,7 @@ impl TofResult {
     }
 }
 
-pub const CSV_HEADER: &str = "t_us,mode,pitch_deg,pitch_rate_dps,yaw_rate_dps,target_deg,u_left,u_right,ax,ay,az,gx,gy,gz,loop_us,rate_hz,dropped,link_ok,tof_t_us,tof_range_mm,tof_status,tof_sigma_mm,tof_signal_mcps,tof_pitch_deg,tof_x_m,tof_result,kf_x_m,kf_v_mps,kf_pitch_deg,kf_wall_m,ref_x_m,ref_v_mps";
+pub const CSV_HEADER: &str = "t_us,mode,pitch_deg,pitch_rate_dps,yaw_rate_dps,yaw_deg,target_deg,u_left,u_right,ax,ay,az,gx,gy,gz,loop_us,rate_hz,dropped,link_ok,cmd_version,use_tof,tof_t_us,tof_range_mm,tof_status,tof_sigma_mm,tof_signal_mcps,tof_pitch_deg,tof_x_m,tof_result,kf_x_m,kf_v_mps,kf_pitch_deg,kf_wall_m,ref_x_m,ref_v_mps";
 
 /// Empty CSV cell for a missing value.
 fn cell<T: fmt::Display>(v: Option<T>) -> String {
@@ -381,16 +397,17 @@ fn cell<T: fmt::Display>(v: Option<T>) -> String {
 }
 
 impl Sample {
-    fn csv_line(&self) -> String {
+    pub(crate) fn csv_line(&self) -> String {
         let [ax, ay, az] = self.accel;
         let [gx, gy, gz] = self.gyro;
         format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             self.t_us,
             self.mode.as_str(),
             self.pitch_deg,
             self.pitch_rate_dps,
             self.yaw_rate_dps,
+            cell(self.yaw_deg),
             self.target_deg,
             self.u_left,
             self.u_right,
@@ -404,6 +421,8 @@ impl Sample {
             self.rate_hz,
             self.dropped,
             self.link_ok as u8,
+            cell(self.cmd_version),
+            cell(self.use_tof.map(u8::from)),
             cell(self.tof_t_us),
             cell(self.tof_range_mm),
             cell(self.tof_status),
@@ -433,6 +452,8 @@ pub struct TelemetryLog {
     total: u64,
     last_batch: Option<Instant>,
     csv: Option<(PathBuf, File)>,
+    /// Every sample since `start_recording`, for a test run (not limited to MAX_RECENT).
+    recording: Option<Vec<Sample>>,
 }
 
 impl TelemetryLog {
@@ -473,12 +494,30 @@ impl TelemetryLog {
             }
             self.recent.push_back(*s);
         }
+        if let Some(rec) = &mut self.recording {
+            rec.extend_from_slice(samples);
+        }
 
         if let Some((_, file)) = &mut self.csv {
             let lines: String = samples.iter().map(Sample::csv_line).collect();
             file.write_all(lines.as_bytes())?;
         }
         Ok(())
+    }
+
+    /// Start keeping every new sample, dropping an unfinished recording.
+    pub fn start_recording(&mut self) {
+        self.recording = Some(Vec::new());
+    }
+
+    /// The samples since `start_recording`, and stop recording.
+    pub fn take_recording(&mut self) -> Vec<Sample> {
+        self.recording.take().unwrap_or_default()
+    }
+
+    /// The newest sample, if any.
+    pub fn latest(&self) -> Option<&Sample> {
+        self.recent.back()
     }
 
     pub fn total(&self) -> u64 {
@@ -522,6 +561,7 @@ mod tests {
             pitch_deg: 0.5,
             pitch_rate_dps: -1.0,
             yaw_rate_dps: 0.0,
+            yaw_deg: Some(0.0),
             target_deg: 1.0,
             u_left: 0.1,
             u_right: 0.1,
@@ -531,6 +571,8 @@ mod tests {
             rate_hz: 200.0,
             dropped: 0,
             link_ok: true,
+            cmd_version: Some(1),
+            use_tof: Some(true),
             tof_t_us: Some(t_us),
             tof_range_mm: Some(512),
             tof_status: Some(0),
@@ -569,12 +611,14 @@ mod tests {
             yaw_rate_dps: 0.0,
             // Exactly representable in f32, so the JSON compares equal
             lqr: LqrTuning { max_position_m: 0.125, max_pitch_deg: 8.0, max_speed_mps: 0.25, max_pitch_rate_dps: 60.0, max_volts: 9.0 },
+            use_tof: true,
         };
         let json = serde_json::to_value(cmd).unwrap();
         assert_eq!(
             json,
             serde_json::json!({
                 "version": 3, "enabled": true, "trim_deg": 1.5, "speed_mps": 0.0, "yaw_rate_dps": 0.0,
+                "use_tof": true,
                 "lqr": {"max_position_m": 0.125, "max_pitch_deg": 8.0, "max_speed_mps": 0.25,
                         "max_pitch_rate_dps": 60.0, "max_volts": 9.0}
             })
@@ -592,7 +636,9 @@ mod tests {
 
         let future: Sample = serde_json::from_str(&body.replace("balancing", "dancing")).unwrap();
         assert_eq!(future.mode, Mode::Unknown);
-        // Firmware without the ToF
+        // Firmware without the ToF or the test fields
+        assert_eq!(s.cmd_version, None);
+        assert_eq!(s.use_tof, None);
         assert_eq!(s.tof_x_m, None);
         assert_eq!(s.tof_result, None);
     }
@@ -725,6 +771,45 @@ mod tests {
         std::fs::write(&path, r#"{"trim_deg": 1.5, "gains": {"kp": 6.0, "ki": 0.0, "kd": 0.3}}"#).unwrap();
         assert_eq!(load_settings(&path).unwrap(), Settings { trim_deg: 1.5, lqr: LqrTuning::default() });
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn parses_test_fields() {
+        let body = r#"{"t_us":1,"mode":"balancing","pitch_deg":0.4,"pitch_rate_dps":0.0,
+            "yaw_rate_dps":0.0,"target_deg":0.0,"u_left":0.0,"u_right":0.0,
+            "accel":[0.0,0.0,1.0],"gyro":[0.0,0.0,0.0],"loop_us":180,"rate_hz":200.0,"dropped":0,
+            "link_ok":true,"cmd_version":42,"use_tof":false}"#;
+        let s: Sample = serde_json::from_str(body).unwrap();
+        assert_eq!(s.cmd_version, Some(42));
+        assert_eq!(s.use_tof, Some(false));
+        assert!(s.csv_line().contains(",1,42,0,"));
+        assert_eq!(s.yaw_deg, None);
+        let with_yaw: Sample = serde_json::from_str(&body.replace(r#""yaw_rate_dps":0.0,"#, r#""yaw_rate_dps":0.0,"yaw_deg":90.5,"#)).unwrap();
+        assert_eq!(with_yaw.yaw_deg, Some(90.5));
+    }
+
+    #[test]
+    fn use_tof_starts_on_and_is_updated() {
+        let mut cmd = Command::from_settings(Settings::default());
+        assert!(cmd.use_tof);
+        assert_eq!(cmd.apply(&CommandUpdate { use_tof: Some(false), ..Default::default() }), Ok(true));
+        assert!(!cmd.use_tof);
+        // Not a setting: not saved across restarts
+        assert_eq!(cmd.settings(), Settings::default());
+    }
+
+    #[test]
+    fn recording_keeps_everything_since_start() {
+        let mut log = log_with(3);
+        log.start_recording();
+        let more: Vec<_> = (3..(MAX_RECENT as i64 + 10)).map(sample).collect();
+        log.push_batch(&more).unwrap();
+        let rec = log.take_recording();
+        assert_eq!(rec.len(), more.len());
+        assert_eq!(rec[0].t_us, 3);
+        assert_eq!(log.latest().unwrap().t_us, MAX_RECENT as i64 + 9);
+        log.push_batch(&[sample(1)]).unwrap();
+        assert!(log.take_recording().is_empty());
     }
 
     #[test]

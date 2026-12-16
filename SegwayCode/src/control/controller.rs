@@ -32,6 +32,8 @@ pub struct Measurements {
     pub yaw_rate: f32,
     /// A new valid ToF wall distance from the axle (m) and its standard deviation (m).
     pub wall: Option<(f32, f32)>,
+    /// How long before the IMU reading the ToF measured it, s (mid-point of its timing budget).
+    pub wall_age_s: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -185,7 +187,9 @@ impl Controller for Lqr {
         self.kalman.update_pitch(m.pitch - input.trim);
         self.kalman.update_yaw_rate(m.yaw_rate);
         if let Some((distance, sigma)) = m.wall {
-            self.last_tof = Some(self.kalman.update_wall(distance, sigma));
+            // The filter lives `delay` samples in the past already
+            let age = ((m.wall_age_s / self.dt).round().max(0.0) as usize).saturating_sub(delay);
+            self.last_tof = Some(self.kalman.update_wall(distance, sigma, age));
         }
 
         // Predict to now through the voltages applied since

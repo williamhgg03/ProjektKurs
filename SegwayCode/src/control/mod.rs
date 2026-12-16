@@ -289,9 +289,15 @@ struct ControlLoop<E: Estimator, C: Controller> {
     cmd: Command,
     gains: Gains,
     state: State,
+    /// Heading integrated from the yaw rate, rad (see Telemetry::yaw_deg).
+    yaw: f32,
     link_ok: bool,
     /// What the motors were last set to, fed to the estimator next tick.
     applied: MotorOutput,
+    /// Volts the controller asked for last tick, before the deadband compensation: what the
+    /// wheels actually get once static friction has taken its share, so what the Kalman
+    /// filter's model must be driven with (the compensated duty would make it run ahead).
+    requested: [f32; 2],
     last_t_us: Option<i64>,
     imu_errors_in_row: u32,
     tick: u32,
@@ -342,8 +348,10 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             cmd: Command::OFF,
             gains: Gains::NONE,
             state: State::default(),
+            yaw: 0.0,
             link_ok: false,
             applied: MotorOutput::default(),
+            requested: [0.0; 2],
             last_t_us: None,
             imu_errors_in_row: 0,
             tick: 0,
@@ -403,6 +411,7 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
 
         self.state = self.estimator.update(&imu, self.applied, dt);
         let state = self.state;
+        self.yaw += state.yaw_rate * dt;
         self.pitch_history.push(imu.t_us, state.pitch);
         let wall = self.update_wall(imu.t_us);
 
@@ -434,7 +443,10 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             pitch: state.pitch,
             pitch_rate: state.pitch_rate,
             yaw_rate: state.yaw_rate,
-            wall,
+            // With the ToF off the wall distance is still measured (telemetry, LEDs) but the
+            // controller dead-reckons. Turned back on, the Kalman filter re-latches the wall
+            wall: if self.cmd.use_tof { wall } else { None },
+            wall_age_s: (imu.t_us - self.wall.t_us).max(0) as f32 * 1e-6,
         };
 
         let next = self.next_mode(&state, target);
@@ -448,10 +460,7 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
         if self.mode == Mode::Balancing {
             let input = ControlInput {
                 meas,
-                applied: [
-                    self.applied.left * MOTOR_SUPPLY_V,
-                    self.applied.right * MOTOR_SUPPLY_V,
-                ],
+                applied: self.requested,
                 steps: ((dt / NOMINAL_DT).round() as u32).clamp(1, 4),
                 speed,
                 yaw_rate,
@@ -459,11 +468,14 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             };
             let volts = self.controller.update(&input);
             let out = MotorOutput {
-                left: shape_duty(volts[0] / MOTOR_SUPPLY_V),
-                right: shape_duty(volts[1] / MOTOR_SUPPLY_V),
+                left: shape_duty(volts[0] / MOTOR_SUPPLY_V, MOTOR_DEADBAND[0]),
+                right: shape_duty(volts[1] / MOTOR_SUPPLY_V, MOTOR_DEADBAND[1]),
             };
             match self.motors.drive(out.left, out.right) {
-                Ok(()) => self.applied = out,
+                Ok(()) => {
+                    self.applied = out;
+                    self.requested = volts.map(|v| v.clamp(-MOTOR_SUPPLY_V, MOTOR_SUPPLY_V));
+                }
                 Err(_) => {
                     self.set_mode(Mode::Fault);
                     self.stop_motors();
@@ -514,6 +526,7 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
         // A failing stop leaves nothing better to do; STBY is set low first inside stop()
         let _ = self.motors.stop();
         self.applied = MotorOutput::default();
+        self.requested = [0.0; 2];
     }
 
     fn send_telemetry(&mut self, imu: &ImuSample, target: f32, loop_us: u32) {
@@ -532,6 +545,7 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             pitch_deg: self.state.pitch.to_degrees(),
             pitch_rate_dps: self.state.pitch_rate.to_degrees(),
             yaw_rate_dps: self.state.yaw_rate.to_degrees(),
+            yaw_deg: self.yaw.to_degrees(),
             target_deg: target.to_degrees(),
             u_left: self.applied.left,
             u_right: self.applied.right,
@@ -541,6 +555,8 @@ impl<E: Estimator, C: Controller> ControlLoop<E, C> {
             rate_hz,
             dropped: self.dropped,
             link_ok: self.link_ok,
+            cmd_version: self.cmd.version,
+            use_tof: self.cmd.use_tof,
             tof_t_us: self.wall.t_us,
             tof_range_mm: self.wall.range_mm,
             tof_status: self.wall.status,
@@ -713,11 +729,12 @@ impl PitchHistory {
 }
 
 /// Clamp to -1..1 and map any nonzero duty into [deadband, 1] so small corrections still move
-/// the wheels.
-fn shape_duty(u: f32) -> f32 {
+/// the wheel. `deadband` is this wheel's [forward, backward] entry of MOTOR_DEADBAND.
+fn shape_duty(u: f32, deadband: [f32; 2]) -> f32 {
     let u = u.clamp(-1.0, 1.0);
-    if MOTOR_DEADBAND > 0.0 && u != 0.0 {
-        u.signum() * (MOTOR_DEADBAND + (1.0 - MOTOR_DEADBAND) * u.abs())
+    let db = deadband[usize::from(u < 0.0)];
+    if db > 0.0 && u != 0.0 {
+        u.signum() * (db + (1.0 - db) * u.abs())
     } else {
         u
     }

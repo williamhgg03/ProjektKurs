@@ -40,11 +40,15 @@ pub const MPU_DLPF_CFG: u8 = 3;
 /// How the board is mounted: which sensor axis points forward, left and up on the robot.
 /// From these:  pitch (forward lean positive) = atan2(-a_forward, a_up)
 ///              pitch rate                    = gyro_left
-///              yaw rate (turning left pos.)  = gyro_up
 /// Verify by tilting the robot forward: pitch_deg in the logs/telemetry must go positive.
 pub const IMU_FORWARD: Axis = Axis::PosX;
 pub const IMU_LEFT: Axis = Axis::PosY;
 pub const IMU_UP: Axis = Axis::PosZ;
+/// The sensor axis that is vertical on the robot: yaw rate (turning left positive) = gyro_yaw.
+/// The board is mounted on its side (see PITCH_OFFSET_DEG), so this is X, not IMU_UP: gravity
+/// reads on X when upright (ax ~ +1 g). Verify by turning the robot left by hand: yaw_rate_dps
+/// and yaw_deg must go positive.
+pub const IMU_YAW: Axis = Axis::PosX;
 
 /// Added to the accelerometer's pitch angle. The sensor is mounted on its side, so it reads
 /// about +90 deg when the robot is upright; this brings upright back to 0. If it reads -90 deg
@@ -173,9 +177,33 @@ pub const PWM_FREQUENCY_HZ: u32 = 20_000;
 /// Positive duty must drive the robot forward. Flip these instead of rewiring.
 pub const MOTOR_LEFT_INVERT: bool = false;
 pub const MOTOR_RIGHT_INVERT: bool = false;
-/// Smallest duty that makes the wheels turn (static friction). Any nonzero command is mapped
-/// into [deadband, 1]. Measure it with the wheels in the air, 0.0 disables the compensation.
-pub const MOTOR_DEADBAND: f32 = 0.0;
+/// Motor friction as duty, [left, right][forward, backward]: any nonzero command to a wheel
+/// is mapped into [deadband, 1] with that wheel's entry for its direction, 0.0 disables the
+/// compensation. Measured with the motor-deadband-test branch, wheels in the air (2026-12-14,
+/// median of 3 ramps):
+///
+/// |       | starts turning (fwd / back) | a turning wheel stops (fwd / back) |
+/// |-------|-----------------------------|------------------------------------|
+/// | left  | 0.073 / 0.057               | 0.044 / 0.041                      |
+/// | right | 0.058 / 0.062               | 0.037 / 0.039                      |
+///
+/// Each entry is the stop value plus 0.004. The stop value is the one to use: the Kalman
+/// filter's model assumes the voltage the LQR asks for is what turns the wheel, which holds
+/// once it is turning (host_tests measured_friction_compensation). The 0.004 is the margin
+/// the earlier shared value had (0.045 against the largest stop value): on the floor, under
+/// load, it needs a little more. One shared value gave the right wheel 0.007 more than its
+/// friction forward and the left almost nothing, so small commands turned the robot, and in a
+/// slow turn one wheel could stay stuck while the robot pivoted round it (runs 022-024).
+///
+/// Without compensation the robot hunts back and forth around the spot the ToF holds it to
+/// (runs 016/017, host_tests deadband_compensation_stops_tof_hunting). A little too much is
+/// harmless with the ToF on, but makes the ToF-off dead reckoning drift. The Kalman filter is
+/// told the volts the LQR asked for, not the compensated ones.
+///
+/// This only evens out friction. On the floor the left wheel is also about 10 % stronger in
+/// proportion to the command, in both directions (runs 014-021: forward duty yaws right,
+/// backward duty yaws left), which an offset can't remove.
+pub const MOTOR_DEADBAND: [[f32; 2]; 2] = [[0.048, 0.045], [0.041, 0.043]];
 
 // ---------------------------------------------------------------------------------------------
 // Wall distance (VL53L4CX ToF looking along x). See control/wall.rs for the geometry.
@@ -187,7 +215,7 @@ pub const TOF_HEIGHT_M: f32 = 0.17;
 /// Sensor forward of the axle with the robot upright (negative = behind it).
 pub const TOF_X_OFFSET_M: f32 = 0.0;
 /// true: the sensor looks forward (+x, the direction a forward lean drives). false: backward.
-pub const TOF_FACING_FORWARD: bool = true;
+pub const TOF_FACING_FORWARD: bool = false;
 /// Half of the VL53L4CX's 18 deg field of view.
 pub const TOF_HALF_FOV_DEG: f32 = 9.0;
 

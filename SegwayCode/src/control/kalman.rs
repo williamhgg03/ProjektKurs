@@ -25,8 +25,17 @@
 //   move differently than predicted, the filter moves the wheel speeds in the proportion this
 //   motor-free relation dictates, so the wheel estimate follows the real motors.
 //
-// The ToF update is gated at 3 sigma; after several outliers in a row the robot is looking at
-// a different wall (it turned), and X_wall is re-latched instead of dragging the position.
+// The ToF is late (it measures over a 20 ms budget, then waits for the next tick): it is
+// compared with where the filter had the robot when it measured, and the difference applied now.
+//
+// The ToF update is gated at 3 sigma. Several outliers in a row mean one of two things:
+// - the robot turned and looks at a different wall: X_wall is re-latched, the position kept;
+// - same heading, so the same wall: the position estimate has run off (the motor model is the
+//   weak part, and the robot may have been pushed). Its uncertainty is widened by the
+//   disagreement so the ToF pulls it back. Re-latching here instead would make the robot forget
+//   where it was standing, a little each time (run 017 walked 0.35 m away like this).
+// A jump larger than RESYNC_MAX is something passing through the beam: re-latched as well,
+// so the robot doesn't lurch towards it.
 //
 // f32 throughout (the ESP32-S3 has a single precision FPU). Pure, no crate imports.
 
@@ -37,8 +46,14 @@ use super::model::{Model, NU, NX};
 pub const NK: usize = NX + 1;
 pub const WALL: usize = NX;
 
-/// ToF outliers in a row before the wall is re-latched.
+/// ToF outliers in a row before the wall is re-latched or the position re-synced.
 const RELATCH_AFTER: u8 = 5;
+/// Heading change since the ToF last agreed that means a different wall, rad (10°).
+const NEW_WALL_HEADING: f32 = 0.1745;
+/// Largest disagreement taken as position drift rather than a different target, m.
+const RESYNC_MAX: f32 = 0.15;
+/// Filter steps of position history for late ToF measurements (80 ms at 200 Hz).
+pub const TOF_HISTORY: usize = 16;
 /// Measurements further than this many standard deviations from the prediction are dropped.
 const GATE_SIGMA: f32 = 3.0;
 
@@ -72,6 +87,8 @@ pub enum TofUpdate {
     Outlier,
     /// Several outliers in a row: taken as a new wall.
     Relatched,
+    /// Several outliers in a row looking at the same wall: the position estimate was moved.
+    Resynced,
 }
 
 pub struct Kalman {
@@ -84,11 +101,17 @@ pub struct Kalman {
     h_tof: [f32; NK],
     noise: Noise,
     wheel_radius: f32,
+    /// wheel radius / track: heading per wheel angle difference.
+    turn_per_wheel: f32,
     facing: f32,
 
     x: [f32; NK],
     p: Mat<NK, NK, f32>,
     tof_outliers: u8,
+    /// Heading when the ToF last agreed with the filter, rad.
+    tof_heading: f32,
+    /// Axle position after each of the last predictions, newest first.
+    positions: [f32; TOF_HISTORY],
 }
 
 impl Kalman {
@@ -135,10 +158,13 @@ impl Kalman {
             h_tof,
             noise,
             wheel_radius: lw as f32,
+            turn_per_wheel: (lw / track) as f32,
             facing: tof_facing,
             x: [0.0; NK],
             p: Mat::zeros(),
             tof_outliers: 0,
+            tof_heading: 0.0,
+            positions: [0.0; TOF_HISTORY],
         };
         kalman.reset(0.0, 0.0);
         kalman
@@ -160,6 +186,8 @@ impl Kalman {
             4.0,
         ]);
         self.tof_outliers = 0;
+        self.tof_heading = 0.0;
+        self.positions = [0.0; TOF_HISTORY];
     }
 
     /// Advance one sample period with the voltage `u` applied during it.
@@ -177,6 +205,8 @@ impl Kalman {
             }
         }
         self.p.symmetrize();
+        self.positions.rotate_right(1);
+        self.positions[0] = self.position();
     }
 
     /// The model one sample period ahead of `x` with `u` applied (no covariance).
@@ -217,27 +247,58 @@ impl Kalman {
         self.update(&h, 0.0, rate, r * r, None);
     }
 
-    /// Wall distance from the axle along the ToF axis, m, and the sensor's sigma.
-    pub fn update_wall(&mut self, distance: f32, sigma: f32) -> TofUpdate {
+    /// Wall distance from the axle along the ToF axis, m, and the sensor's sigma, measured
+    /// `age` filter steps ago.
+    pub fn update_wall(&mut self, distance: f32, sigma: f32, age: usize) -> TofUpdate {
         let h = self.h_tof;
         let sd = sigma.max(self.noise.tof_min);
-        if self.update(&h, 0.0, distance, sd * sd, Some(GATE_SIGMA)) {
+        // Where the filter had the robot when the ToF measured: the prediction then is the one
+        // now, corrected by how far it has moved since
+        let then = self.positions[age.min(TOF_HISTORY - 1)];
+        let offset = self.facing * (self.position() - then);
+        if self.update(&h, offset, distance, sd * sd, Some(GATE_SIGMA)) {
             self.tof_outliers = 0;
+            self.tof_heading = self.heading();
             return TofUpdate::Used;
         }
         self.tof_outliers += 1;
         if self.tof_outliers < RELATCH_AFTER {
             return TofUpdate::Outlier;
         }
-        // A different wall: move the wall, keep the robot where it is
         self.tof_outliers = 0;
-        self.x[WALL] = distance + self.facing * self.position();
+
+        let mut predicted = offset;
+        for i in 0..NK {
+            predicted += h[i] * self.x[i];
+        }
+        let innovation = distance - predicted;
+        let turned = (self.heading() - self.tof_heading).abs() > NEW_WALL_HEADING;
+        self.tof_heading = self.heading();
+        if !turned && innovation.abs() < RESYNC_MAX {
+            // Same wall: the robot isn't where the filter thinks. Both wheel angles together
+            // (the position, not the heading) get the disagreement as uncertainty
+            let var = (innovation / self.wheel_radius).powi(2);
+            for i in 0..2 {
+                for j in 0..2 {
+                    self.p[(i, j)] += var;
+                }
+            }
+            self.update(&h, offset, distance, sd * sd, None);
+            return TofUpdate::Resynced;
+        }
+        // A different wall: move the wall, keep the robot where it is
+        self.x[WALL] = distance + self.facing * then;
         for i in 0..NK {
             self.p[(WALL, i)] = 0.0;
             self.p[(i, WALL)] = 0.0;
         }
         self.p[(WALL, WALL)] = sd * sd;
         TofUpdate::Relatched
+    }
+
+    /// Heading from the wheel angles (gyro-corrected), rad, positive left.
+    fn heading(&self) -> f32 {
+        self.turn_per_wheel * (self.x[1] - self.x[0])
     }
 
     /// Scalar measurement y = h x + offset + noise(r). Returns false if gated out.
@@ -289,8 +350,17 @@ impl Kalman {
         self.wheel_radius * (self.x[0] + self.x[1]) / 2.0
     }
 
-    /// Wall position along the ToF axis, None until a measurement has pinned it down.
+    /// Wall position along the ToF axis, None until a measurement has pinned down the distance
+    /// to it. (The wall alone stays as uncertain as the position was when the ToF came on: the
+    /// ToF only sees the difference.)
     pub fn wall(&self) -> Option<f32> {
-        (self.p[(WALL, WALL)] < 0.01).then_some(self.x[WALL])
+        let h = &self.h_tof;
+        let mut var = 0.0;
+        for i in 0..NK {
+            for j in 0..NK {
+                var += h[i] * self.p[(i, j)] * h[j];
+            }
+        }
+        (var < 0.01).then_some(self.x[WALL])
     }
 }

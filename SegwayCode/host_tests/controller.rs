@@ -18,6 +18,7 @@ mod control;
 mod config;
 
 use control::controller::{ControlInput, Controller, Lqr, Measurements};
+use control::kalman::TofUpdate;
 use control::linalg::Mat;
 use control::lqr::{self, Tuning};
 use control::model::{Model, Params};
@@ -150,6 +151,21 @@ struct Scenario {
     controller: Option<Lqr>,
     /// The motors get this fraction of the commanded voltage (battery sag, driver losses).
     motor_gain: f64,
+    /// How old a ToF measurement is when the controller gets it (the robot: ~25 ms, half the
+    /// timing budget plus the wait for the next control tick).
+    tof_delay_ms: usize,
+    /// Voltage the motors lose to static friction and the driver (the model has none).
+    deadband_v: f64,
+    /// Stick-slip friction instead, as duty [left, right][forward, backward]: what it takes to
+    /// start a wheel turning, and below which a turning one stops.
+    friction: Option<Friction>,
+    /// The firmware's deadband compensation (MOTOR_DEADBAND: duty, [left, right][forward,
+    /// backward]), and whether the Kalman filter is told the compensated voltage instead of the
+    /// one the LQR asked for.
+    compensate: [[f32; 2]; 2],
+    kf_sees_compensated: bool,
+    /// A shove the model knows nothing about: at this time, the wheels get this speed (m/s).
+    push: Option<(f64, f64)>,
 }
 
 impl Scenario {
@@ -164,9 +180,30 @@ impl Scenario {
             commands: vec![],
             controller: None,
             motor_gain: 1.0,
+            tof_delay_ms: 0,
+            deadband_v: 0.0,
+            friction: None,
+            compensate: [[0.0; 2]; 2],
+            kf_sees_compensated: false,
+            push: None,
         }
     }
 }
+
+/// Motor friction as duty, [left, right][forward, backward].
+#[derive(Debug, Clone, Copy)]
+struct Friction {
+    start: [[f64; 2]; 2],
+    stop: [[f64; 2]; 2],
+}
+
+/// Measured with the motor-deadband-test firmware, wheels in the air (2026-12-14, median of 3
+/// ramps each): the duty where a wheel starts turning on a slow ramp up, and where it stops
+/// on a ramp down.
+const MEASURED_FRICTION: Friction = Friction {
+    start: [[0.073, 0.057], [0.058, 0.062]],
+    stop: [[0.044, 0.041], [0.037, 0.039]],
+};
 
 #[derive(Debug, Default)]
 struct Sample {
@@ -179,6 +216,7 @@ struct Sample {
     est_x: f32,
     est_v: f32,
     est_pitch: f32,
+    tof: Option<TofUpdate>,
 }
 
 fn simulate(mut sc: Scenario) -> Vec<Sample> {
@@ -207,6 +245,7 @@ fn simulate(mut sc: Scenario) -> Vec<Sample> {
             pitch_rate: rate as f32,
             yaw_rate: (p.wheel_radius / p.track * (y[4] - y[3]) + noise.gauss(1f64.to_radians())) as f32,
             wall,
+            wall_age_s: 0.0,
         }
     };
 
@@ -217,10 +256,48 @@ fn simulate(mut sc: Scenario) -> Vec<Sample> {
     let mut out = Vec::new();
     // Plant state and accelerations every 1 ms, newest last, for delayed readings
     let mut past: std::collections::VecDeque<(Plant, [f64; 3])> = std::collections::VecDeque::new();
+    // Axle position every 1 ms, newest last, for late ToF measurements
+    let mut positions: std::collections::VecDeque<f64> = std::collections::VecDeque::new();
     let ticks = (sc.seconds / DT) as usize;
     for tick in 0..ticks {
         let t = tick as f64 * DT;
-        let v = [volts[0] as f64 * sc.motor_gain, volts[1] as f64 * sc.motor_gain];
+        let supply = config::MOTOR_SUPPLY_V as f64;
+        let lose = |w: usize, v: f32| {
+            let v = v as f64 * sc.motor_gain;
+            let Some(f) = &sc.friction else {
+                return v.signum() * (v.abs() - sc.deadband_v).max(0.0);
+            };
+            // Wheel speed relative to the body, what the motor turns at
+            let rel = y[3 + w] - y[5];
+            let dir = |x: f64| usize::from(x < 0.0);
+            if rel.abs() > 0.2 {
+                // Turning: friction opposes the motion, whatever the voltage
+                v - rel.signum() * f.stop[w][dir(rel)] * supply
+            } else if v.abs() > f.start[w][dir(v)] * supply {
+                v - v.signum() * f.stop[w][dir(v)] * supply
+            } else {
+                0.0
+            }
+        };
+        // The firmware's shape_duty, in volts
+        let max = config::MOTOR_SUPPLY_V;
+        let shape = |w: usize, u: f32| {
+            let u = u.clamp(-max, max);
+            let c = sc.compensate[w][usize::from(u < 0.0)] * max;
+            if c > 0.0 && u != 0.0 {
+                u.signum() * (c + (max - c) / max * u.abs())
+            } else {
+                u
+            }
+        };
+        let sent = [shape(0, volts[0]), shape(1, volts[1])];
+        let v = [lose(0, sent[0]), lose(1, sent[1])];
+        if let Some((at, speed)) = sc.push {
+            if (t - at).abs() < DT / 2.0 {
+                y[3] += speed / p.wheel_radius;
+                y[4] += speed / p.wheel_radius;
+            }
+        }
         let h = DT / SUBSTEPS as f64;
         for _ in 0..SUBSTEPS {
             y = rk4(&p, &y, v, h);
@@ -228,11 +305,17 @@ fn simulate(mut sc: Scenario) -> Vec<Sample> {
             if past.len() > 20 {
                 past.pop_front();
             }
+            positions.push_back(y[6]);
+            if positions.len() > 100 {
+                positions.pop_front();
+            }
         }
         let (seen, qdd) = past[past.len() - 1 - sc.delay_ms.min(past.len() - 1)];
         // ToF at 40 Hz (every 5th tick), the axle distance wall.rs produces
+        let tof_delay = sc.tof_delay_ms.min(positions.len() - 1);
+        let tof_x = positions[positions.len() - 1 - tof_delay];
         let wall = (sc.tof && tick % 5 == 0)
-            .then(|| ((WALL_AT - y[6] + noise.gauss(0.003)) as f32, 0.003));
+            .then(|| ((WALL_AT - tof_x + noise.gauss(0.003)) as f32, 0.003));
         let (speed, yaw_rate) = sc
             .commands
             .iter()
@@ -240,9 +323,11 @@ fn simulate(mut sc: Scenario) -> Vec<Sample> {
             .find(|c| t >= c.0)
             .map_or((0.0, 0.0), |c| (c.1, c.2));
 
+        let mut m = meas(&seen, qdd, &mut noise, wall);
+        m.wall_age_s = sc.tof_delay_ms as f32 * 1e-3;
         let input = ControlInput {
-            meas: meas(&seen, qdd, &mut noise, wall),
-            applied: volts,
+            meas: m,
+            applied: if sc.kf_sees_compensated { sent } else { volts },
             steps: 1,
             speed,
             yaw_rate,
@@ -260,6 +345,7 @@ fn simulate(mut sc: Scenario) -> Vec<Sample> {
             est_x: est.x,
             est_v: est.v,
             est_pitch: est.pitch.to_degrees(),
+            tof: wall.and(ctrl.last_tof),
         });
         if y[2].abs() > 1.0 {
             break; // fell over
@@ -567,4 +653,148 @@ fn late(trace: &[Sample], from: f64, until: f64) -> Option<(f64, f64, f64)> {
         max_abs(after(trace, from).map(|s| s.x)),
         max_abs(after(trace, from).flat_map(|s| s.volts.map(|v| v as f64))),
     ))
+}
+
+/// Standing still with the ToF after 5 s: (x peak to peak m, pitch sd deg, worst estimate error
+/// m, ToF outliers, re-latches, fell).
+fn tof_hold(sc: Scenario) -> (f64, f64, f64, usize, usize, bool) {
+    let seconds = sc.seconds;
+    let trace = simulate(sc);
+    let late: Vec<&Sample> = after(&trace, 5.0).collect();
+    let xs = late.iter().map(|s| s.x);
+    let pp = xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min);
+    let n = late.len() as f64;
+    let mean = late.iter().map(|s| s.pitch).sum::<f64>() / n;
+    let pitch_sd = (late.iter().map(|s| (s.pitch - mean).powi(2)).sum::<f64>() / n).sqrt();
+    let est_err = max_abs(late.iter().map(|s| s.est_x as f64 - s.x));
+    let count = |u: TofUpdate| trace.iter().filter(|s| s.tof == Some(u)).count();
+    let fell = trace.last().unwrap().t < seconds - 0.01;
+    (pp, pitch_sd, est_err, count(TofUpdate::Outlier), count(TofUpdate::Relatched), fell)
+}
+
+#[test]
+fn deadband_compensation_stops_tof_hunting() {
+    // Static friction the model doesn't know about makes the robot hunt around the spot the
+    // ToF holds it to (runs 016/017: 10 cm with the ToF, growing until it walked off).
+    // MOTOR_DEADBAND removes it; too much is harmless with the ToF, too little is not enough.
+    // The ToF arrives 25 ms late as on the robot.
+    let mut failures = vec![];
+    for deadband_v in [0.6, 1.2] {
+        for comp in [0.0, 1.0, 1.5] {
+            for tof in [false, true] {
+                let mut sc = Scenario::new(2.0, 20.0);
+                sc.tof = tof;
+                sc.tof_delay_ms = 25;
+                sc.deadband_v = deadband_v;
+                sc.compensate = [[(deadband_v * comp / config::MOTOR_SUPPLY_V as f64) as f32; 2]; 2];
+                sc.plant = config::ROBOT.motors_scaled(0.8, 1.0);
+                let (pp, sd, err, out, rel, fell) = tof_hold(sc);
+                let case = format!(
+                    "deadband {deadband_v} V compensated x{comp}, ToF {}: x p-p {:.0} mm, pitch sd {sd:.2} deg, est err {:.0} mm, outliers {out}, re-latches {rel}{}",
+                    if tof { "on " } else { "off" },
+                    pp * 1e3,
+                    err * 1e3,
+                    if fell { ", FELL" } else { "" }
+                );
+                println!("{case}");
+                if fell || rel > 0 || (tof && comp >= 1.0 && pp > 0.06) {
+                    failures.push(case);
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn comes_back_after_a_push() {
+    // Shoved at 0.3..0.45 m/s (0.6 falls, old and new alike): the ToF disagrees with the model by more than its gate. It is the same
+    // wall (the heading didn't change), so the position estimate is re-synced, not the wall
+    // re-latched, and the robot goes back to where it stood (as far as max_ref_lead lets it).
+    for (delay, speed) in [(0, 0.3), (25, 0.3), (25, -0.3), (25, 0.45)] {
+        let mut sc = Scenario::new(0.0, 12.0);
+        sc.tof_delay_ms = delay;
+        sc.push = Some((4.0, speed));
+        let trace = simulate(sc);
+        let peak = max_abs(trace.iter().map(|s| s.x));
+        let count = |u: TofUpdate| trace.iter().filter(|s| s.tof == Some(u)).count();
+        summary(&format!("push {speed} m/s, ToF {delay} ms late"), &trace);
+        println!(
+            "  went {:.0} mm, outliers {}, re-synced {}, re-latched {}",
+            peak * 1e3,
+            count(TofUpdate::Outlier),
+            count(TofUpdate::Resynced),
+            count(TofUpdate::Relatched)
+        );
+        assert!(trace.last().unwrap().t > 11.9, "fell over");
+        assert_eq!(count(TofUpdate::Relatched), 0);
+        // It knows where it is (re-latching left it 33 mm off at 0.3 m/s, 0.2 m at 0.45). Pushed
+        // further than max_ref_lead, the spot it holds moves along by the rest
+        assert!(max_abs(after(&trace, 10.0).map(|s| s.est_x as f64 - s.x)) < 0.01);
+        let lead = config::CONTROL_LIMITS.max_ref_lead as f64;
+        assert!(max_abs(after(&trace, 10.0).map(|s| s.x)) < (peak - lead).max(0.0) + 0.03);
+    }
+}
+
+#[test]
+fn measured_friction_compensation() {
+    // The measured motors, standing still for 20 s with the ToF 25 ms late, without and with
+    // MOTOR_DEADBAND. Sweeping one shared value (0.03..0.08) put the best dead reckoning at
+    // 0.040..0.045, the duty where a turning wheel stops (the model's voltage is what turns
+    // the wheel, once friction has taken its share); with the ToF on, everything from 0.04 up
+    // was as good. Per wheel and direction, each wheel's stop value plus 0.004 was better
+    // still (worst dead-reckoning error 6 mm, against 9 mm with 0.045 for all and 10 mm with
+    // the stop values alone); the start values, or halfway to them, were worse (14..24 mm).
+    let run = |comp: [[f32; 2]; 2], tof: bool| {
+        let mut sc = Scenario::new(2.0, 20.0);
+        sc.tof = tof;
+        sc.tof_delay_ms = 25;
+        sc.friction = Some(MEASURED_FRICTION);
+        sc.compensate = comp;
+        let trace = simulate(sc);
+        assert!(trace.last().unwrap().t > 19.9, "fell over");
+        let late: Vec<&Sample> = after(&trace, 5.0).collect();
+        let n = late.len() as f64;
+        let mean = late.iter().map(|s| s.pitch).sum::<f64>() / n;
+        let sd = (late.iter().map(|s| (s.pitch - mean).powi(2)).sum::<f64>() / n).sqrt();
+        let err = max_abs(late.iter().map(|s| s.est_x as f64 - s.x));
+        println!(
+            "MOTOR_DEADBAND {comp:.3?}, ToF {}: pitch sd {sd:.2} deg, worst estimate error {:.0} mm",
+            if tof { "on " } else { "off" },
+            err * 1e3
+        );
+        (sd, err)
+    };
+    let comp = config::MOTOR_DEADBAND;
+    let (off_sd0, off_err0) = run([[0.0; 2]; 2], false);
+    let (off_sd, off_err) = run(comp, false);
+    let (on_sd0, _) = run([[0.0; 2]; 2], true);
+    let (on_sd, _) = run(comp, true);
+    assert!(off_err < off_err0 / 2.0, "dead reckoning {off_err} vs {off_err0}");
+    assert!(off_sd < off_sd0 && on_sd <= on_sd0, "pitch sd off {off_sd}/{off_sd0}, on {on_sd}/{on_sd0}");
+}
+
+#[test]
+fn slow_turns_with_measured_friction() {
+    // A slow turn keeps both wheels near the duty where they stick: 10 deg/s is 0.3 rad/s at
+    // each wheel. With the measured friction and MOTOR_DEADBAND, the ToF off, 90 degrees
+    // each way: the heading must get there and the robot must not wander off while it turns.
+    // (This plant has the same motors on both sides, apart from the friction. The robot's
+    // drift in runs 022-024 was larger: see MOTOR_DEADBAND.)
+    for sign in [1f32, -1.0] {
+        let mut sc = Scenario::new(2.0, 17.0);
+        sc.tof = false;
+        sc.tof_delay_ms = 25;
+        sc.friction = Some(MEASURED_FRICTION);
+        sc.compensate = config::MOTOR_DEADBAND;
+        sc.commands = vec![(3.0, 0.0, sign * 10f32.to_radians()), (12.0, 0.0, 0.0)];
+        let trace = simulate(sc);
+        summary(&format!("turn {:+.0} deg at 10 deg/s, measured friction", sign * 90.0), &trace);
+        let last = trace.last().unwrap();
+        assert!(last.t > 16.9, "fell over");
+        assert!((last.heading - sign as f64 * 90.0).abs() < 10.0, "heading {}", last.heading);
+        let x0 = after(&trace, 3.0).next().unwrap().x;
+        let wander = max_abs(after(&trace, 3.0).map(|s| s.x - x0));
+        assert!(wander < 0.06, "wandered {wander} m");
+    }
 }
