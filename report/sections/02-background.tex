@@ -1,13 +1,203 @@
 \section{Background}\label{sec:background}
 
-\subsection{The Segway System}
+This section introduces the ideas the project builds on: frugal engineering in
+robotics, the dynamics of a two-wheeled inverted pendulum, Lagrangian mechanics,
+optimal state feedback, state estimation from low-cost sensors, and the hardware
+platform.
 
-\subsection{Inverted Pendulum}
+\subsection{Frugal and affordable robotics}\label{sec:bg-frugal}
 
-\subsection{Mechanical Dynamics}
-    \subsubsection{Translational Motion}
-    \subsubsection{Rotational Motion}
-    \subsubsection{Moment of Inertia}
+Radjou and Prabhu describe frugal innovation as the ability to create more value
+while using fewer resources: ``doing more with less''~\cite{radjou2015frugal}.
+Rather than adding features and cost, a frugal design starts from what is
+actually needed and from what is at hand, and looks for the simplest way to
+deliver it.
+
+In robotics, cost decides who gets to build and learn. The high cost of mobile
+robots, together with complex programming tools, is a recognised barrier to
+their use in science and engineering teaching, and has motivated low-cost,
+open-source platforms designed specifically for education~\cite{arvin2019mona}.
+
+There are two complementary routes to an affordable robot. The first is to use
+cheap, mass-produced parts: hobby-grade motors, consumer microcontrollers and
+the small sensors found in phones. The second is to let software compensate for
+what that hardware lacks. Soft sensors, or virtual sensors, are the clearest
+example: a model combined with the available measurements estimates a quantity
+that is not measured directly~\cite{kadlec2009soft}. This project uses both
+routes. The robot is built from low-cost, off-the-shelf parts, and a model-based
+estimator replaces the wheel encoders that balancing robots normally rely on.
+
+\subsection{The Segway System}\label{sec:bg-segway}
+
+A two-wheeled self-balancing robot consists of a body that can pivot about the
+axle of two coaxial wheels, with its centre of mass above the axle. Each wheel
+is driven by its own motor. If both wheels turn the same way, the robot rolls
+forwards or backwards; if they turn differently, it turns, and if they turn in
+opposite directions, it turns on the spot~\cite{grasser2002joe}.
+
+The configuration of the robot can be described by the rotation angles of the
+left and right wheels, $\mathrm{\theta_{w_{left}}}$ and
+$\mathrm{\theta_{w_{right}}}$, and the pitch angle of the body,
+$\mathrm{\theta_b}$. With wheel radius $\mathrm{l_w}$ and track width
+$\mathrm{L}$ (the distance between the wheel centres), the distance $\mathrm{s}$
+travelled and the heading (yaw) angle $\varphi$ follow from the wheel angles as
+\begin{equation}
+  \mathrm{
+    s = \frac{l_w}{2}\left(\theta_{w_{left}} + \theta_{w_{right}}\right), \qquad
+    \varphi = \frac{l_w}{L}\left(\theta_{w_{right}} - \theta_{w_{left}}\right),
+  }
+  \label{eq:bg-kinematics}
+\end{equation}
+assuming that the wheels roll without slipping.
+
+\subsection{Inverted Pendulum}\label{sec:bg-pendulum}
+
+The upright position is an unstable equilibrium. Consider first a body that
+pivots about a fixed axle, with its centre of mass a distance $\mathrm{l_b}$
+above the axle, standing upright. For small tilt angles $\mathrm{\theta_b}$, its
+motion is described by
+% Same inertia about the axle as Jb in SegwayCode/src/control/model.rs.
+\begin{equation}
+  \mathrm{
+    \ddot{\theta}_b = \frac{m_b \, g \, l_b}{m_b \, l_b^2 + I_{b_{yy}}}\,\theta_b ,
+  }
+  \label{eq:bg-pendulum}
+\end{equation}
+where $\mathrm{m_b}$ is the mass of the body, $\mathrm{I_{b_{yy}}}$ its moment of
+inertia in pitch about the centre of mass, and $\mathrm{g}$ the gravitational
+acceleration. The solutions contain the term $\mathrm{e^{t/\tau}}$ with the time
+constant
+\begin{equation}
+  \mathrm{
+    \tau = \sqrt{\frac{m_b \, l_b^2 + I_{b_{yy}}}{m_b \, g \, l_b}} .
+  }
+  \label{eq:bg-time-constant}
+\end{equation}
+Any small tilt therefore grows exponentially. For the robot in this project, with
+its centre of mass 59.4\,mm above the axle and the body approximated as a uniform
+box, the time constant is about 0.10\,s.
+% SegwayCode/src/config.rs: m_b = 0.4091 kg, l_b = 0.0594 m, box 0.026 x 0.170 m
+% gives I_byy = 1.008e-3 kg m^2 and tau = 0.101 s.
+
+On a balancing robot the axle is not fixed: by driving the wheels, the controller
+moves the axle back under the centre of mass and keeps the body upright. It is
+this coupling between wheel motion and body pitch that makes the robot both
+possible to control and difficult to control well.
+
+\subsection{Mechanical Dynamics}\label{sec:bg-mechanics}
+
+The body and the wheels are treated as rigid bodies. The motion of a rigid body
+can be split into two parts: the translation of its centre of mass and the
+rotation about it.
+
+\subsubsection{Translational Motion}
+
+The centre of mass of a rigid body moves as if all of its mass were concentrated
+there and all external forces acted on it. Newton's second law gives
+\begin{equation}
+  \mathrm{
+    m\,\underline{\ddot{x}_{cm}} = \sum_i \underline{F}_i ,
+  }
+  \label{eq:bg-newton}
+\end{equation}
+where $\mathrm{m}$ is the mass of the body, $\mathrm{\underline{x_{cm}}}$ the position
+of its centre of mass and $\mathrm{\underline{F}_i}$ the external forces.
+
+The centre of mass of the robot's body does not simply follow the wheels, since it
+also moves when the body tilts. When the robot drives straight ahead, its
+horizontal position is $\mathrm{x_b = s + l_b\,\sin\theta_b}$, with $\mathrm{s}$ from
+\eqref{eq:bg-kinematics}. Differentiating twice gives the acceleration
+\begin{equation}
+  \mathrm{
+    \ddot{x}_b = \ddot{s} + l_b\,\ddot{\theta}_b\,\cos\theta_b - l_b\,\dot{\theta}_b^2\,\sin\theta_b .
+  }
+  \label{eq:bg-body-acceleration}
+\end{equation}
+The second term couples the pitch of the body to the motion of the wheels, and the
+third is the centripetal acceleration of the centre of mass about the axle.
+
+\subsubsection{Rotational Motion}
+
+The rotational counterpart of \eqref{eq:bg-newton} relates torque to angular
+acceleration. For rotation about an axis with a fixed direction, through the centre
+of mass or through a fixed point,
+\begin{equation}
+  \mathrm{
+    I\,\ddot{\theta} = \sum_i M_i ,
+  }
+  \label{eq:bg-euler-rotation}
+\end{equation}
+where $\mathrm{I}$ is the moment of inertia about that axis and $\mathrm{M_i}$ are the
+external torques about it.
+
+For the body pivoting about a fixed axle, gravity acts at the centre of mass and
+gives the torque $\mathrm{m_b\,g\,l_b\,\sin\theta_b}$. With $\mathrm{I_{axle}}$ the
+moment of inertia of the body about the axle,
+\begin{equation}
+  \mathrm{
+    I_{axle}\,\ddot{\theta}_b = m_b\,g\,l_b\,\sin\theta_b .
+  }
+  \label{eq:bg-gravity-torque}
+\end{equation}
+The torque acts in the direction of the tilt, which is why the upright position is
+unstable. For small angles $\mathrm{\sin\theta_b \approx \theta_b}$, and
+\eqref{eq:bg-gravity-torque} becomes \eqref{eq:bg-pendulum}.
+
+The motors are mounted in the body, so a motor that drives a wheel with a torque
+also acts on the body with an equally large torque in the opposite direction.
+Driving the wheels forwards therefore also tilts the body backwards.
+
+\subsubsection{Moment of Inertia}
+
+The moment of inertia describes how the mass of a body is distributed around an
+axis. With $\mathrm{r}$ the distance from the axis to the mass element
+$\mathrm{dm}$,
+\begin{equation}
+  \mathrm{
+    I = \int r^2\,dm .
+  }
+  \label{eq:bg-inertia}
+\end{equation}
+Mass far from the axis thus counts more than mass close to it. For rotation in three
+dimensions, the moments of inertia about all axes through the centre of mass are
+collected in the inertia tensor $\mathrm{\underline{\underline{I_{cm}}}}$. It is
+diagonal when the coordinate axes are aligned with the symmetry axes of the body.
+
+% Same formulas as box_inertia and disc_inertia in SegwayCode/src/control/model.rs.
+The body of the robot is approximated as a uniform box with depth $\mathrm{d}$ along
+the forward axis x, width $\mathrm{w}$ along the wheel axle y and height $\mathrm{h}$
+along the vertical axis z. Its moments of inertia in roll, pitch and yaw are
+\begin{equation}
+  \mathrm{
+    I_{b_{xx}} = \frac{m_b}{12}\left(w^2 + h^2\right), \qquad
+    I_{b_{yy}} = \frac{m_b}{12}\left(d^2 + h^2\right), \qquad
+    I_{b_{zz}} = \frac{m_b}{12}\left(d^2 + w^2\right) .
+  }
+  \label{eq:bg-inertia-box}
+\end{equation}
+Each wheel is approximated as a uniform disc with mass $\mathrm{m_w}$, radius
+$\mathrm{l_w}$ and width $\mathrm{b_w}$. Its moments of inertia about the axle,
+$\mathrm{I_{w_{xx}}}$, and about a vertical axis through its centre,
+$\mathrm{I_{w_{zz}}}$, are
+\begin{equation}
+  \mathrm{
+    I_{w_{xx}} = \frac{m_w\,l_w^2}{2}, \qquad
+    I_{w_{zz}} = \frac{m_w\,l_w^2}{4} + \frac{m_w\,b_w^2}{12} .
+  }
+  \label{eq:bg-inertia-disc}
+\end{equation}
+
+These values apply to axes through the centre of mass. The parallel axis theorem
+moves them to a parallel axis a distance $\mathrm{l}$ away by adding
+$\mathrm{m\,l^2}$. The body pivots about the wheel axle, a distance
+$\mathrm{l_b}$ below its centre of mass, so
+\begin{equation}
+  \mathrm{
+    I_{axle} = I_{b_{yy}} + m_b\,l_b^2 ,
+  }
+  \label{eq:bg-parallel-axis}
+\end{equation}
+which is the denominator in \eqref{eq:bg-pendulum}.
 
   \subsection{Lagrangian Mechanics}
 
@@ -46,7 +236,7 @@
           \tag{\theequation}
         \label{eq:generalized_coordinates}
       \]
-      where each q in (\ref{eq:generalized_coordinates}) represent an independent coordinate. \\
+      where each q in (\ref{eq:generalized_coordinates}) represents an independent coordinate. \\
       The corresponding generalized velocities are given by the time derivatives of these coordinates
       \[
         \refstepcounter{equation}
@@ -67,9 +257,9 @@
 
       Kinetic energy of an object is the form of energy that it possesses due to its motion. \\
       For a rigid body, the kinetic energy consists of translational and rotational contributions. \\
-      The translational contribution describes the motion of the centre of mass, whereas the rotational contribution describes the bodys rotation about its centre of mass. \\
+      The translational contribution describes the motion of the centre of mass, whereas the rotational contribution describes the body's rotation about its centre of mass. \\
       \\
-      The translational kinetic energy describes the motion of of a body about its centre of mass and is given by
+      The translational kinetic energy describes the motion of the centre of mass of a body and is given by
       \[
         \refstepcounter{equation}
           \mathrm{
@@ -78,12 +268,12 @@
           \tag{\theequation}
         \label{eq:translational_energy}
       \]
-      where $\underline{\dot{\text{x}}}$ is the velocity vecotor of its center of mass and m is the mass of the body. \\
+      where $\mathrm{\underline{\dot{x}_{cm}}}$ is the velocity vector of its centre of mass and m is the mass of the body. \\
       The rotational kinetic energy describes the rotation of a body about its centre of mass and is given by
       \[
         \refstepcounter{equation}
           \mathrm{
-            E_{K_{rot}} \coloneq \frac{1}{2} \, \underline{\underline{I_{cm}}} \, \underline{\dot{\theta}}^T \, \underline{\dot{\theta}}
+            E_{K_{rot}} \coloneq \frac{1}{2} \, \underline{\dot{\theta}}^T \, \underline{\underline{I_{cm}}} \, \underline{\dot{\theta}}
             }
           \tag{\theequation}
         \label{eq:rotational_energy}
@@ -92,8 +282,8 @@
 
     \subsubsection{Potential Energy}
 
-      Potential energy is the energy of an object or system due to the bodys position relative to other objects within a conservative force field. \\
-      For a system consisting of n bodies the gravitational potential energy of the bodys is expressed as
+      Potential energy is the energy of an object or system due to the body's position relative to other objects within a conservative force field. \\
+      For a system consisting of n bodies the gravitational potential energy of the bodies is expressed as
       \[
         \refstepcounter{equation}
           \mathrm{
@@ -102,16 +292,16 @@
           \tag{\theequation}
         \label{eq:potential_energy}
       \]
-      where z is the vertical height of its centre of mass relative to a chosen reference level, m is the mass of its body and g is the gravitational acceleration.
+      where $\mathrm{z_k}$ is the vertical height of the centre of mass of body k relative to a chosen reference level, $\mathrm{m_k}$ is the mass of that body and g is the gravitational acceleration.
 
     \subsubsection{Euler--Lagrange Equations}
  
     Euler--Lagrange equations are a system of second-order ordinary differential equations derived with the Lagrangian defined in \ref{eq:lagrangian}. \\
-      For a system with q as defined in \ref{eq:generalized_coordinates} then the Euler--Lagrange equations with external forcing and Reylight dissipation are given by
+      For a system with q as defined in \ref{eq:generalized_coordinates} the Euler--Lagrange equations with external forcing and Rayleigh dissipation are given by
       \[
         \refstepcounter{equation}
           \mathrm{
-            \partial_{t \, , \, \dot{q}_k} \mathcal{L} - \partial_{q_k} \mathcal{L} + \partial_{\dot{q}_k} \mathcal{F} = Q_{q_k}
+            \frac{d}{dt} \frac{\partial \mathcal{L}}{\partial \dot{q}_k} - \frac{\partial \mathcal{L}}{\partial q_k} + \frac{\partial \mathcal{F}}{\partial \dot{q}_k} = Q_{q_k}
             }
           \tag{\theequation}
         \label{eq:euler_lagrange}
@@ -119,6 +309,194 @@
       where Q represents the generalized external force acting on the system, and $\mathcal{F}$ is the Rayleigh dissipation function which gives damping force to the system in the equations.
 
 \subsection{Control Theory}
-    \subsubsection{State-Space Representation}
-    \subsubsection{System Stability}
-    \subsubsection{Linear Quadratic Regulator}
+
+\subsubsection{State-Space Representation}\label{sec:bg-state-space}
+
+The equations of motion of the robot are nonlinear, but close to upright they can
+be linearised into a state-space model
+\begin{equation}
+  \mathrm{
+    \dot{\underline{x}} = \underline{\underline{A}}\,\underline{x} + \underline{\underline{B}}\,\underline{u},
+  }
+  \label{eq:bg-ss}
+\end{equation}
+where the state $\mathrm{\underline{x}}$ contains the angles and their rates, and the
+input $\mathrm{\underline{u}}$ contains the two motor voltages. The full derivation for the robot
+built in this project is given in \cref{sec:method}.
+
+The controller runs on a microcontroller at a fixed sample period
+$\mathrm{T_s}$, so the model \eqref{eq:bg-ss} is discretised, assuming that the
+input is held constant between samples:
+\begin{equation}
+  \mathrm{
+    \underline{x}_{k+1} = \underline{\underline{A}}_d\,\underline{x}_k + \underline{\underline{B}}_d\,\underline{u}_k .
+  }
+  \label{eq:bg-ss-discrete}
+\end{equation}
+
+\subsubsection{System Stability}\label{sec:bg-stability}
+
+Without input, the state of the discretised model returns to zero from any
+starting point only if all eigenvalues of $\mathrm{\underline{\underline{A}}_d}$
+lie inside the unit circle. The upright robot does not meet this condition, as
+shown in \cref{sec:bg-pendulum}, so it has to be stabilised by feedback.
+A state-feedback controller computes the input as
+$\mathrm{\underline{u}_k = -\underline{\underline{K}}\,\underline{x}_k}$, which
+turns \eqref{eq:bg-ss-discrete} into the closed loop
+\begin{equation}
+  \mathrm{
+    \underline{x}_{k+1} = \left(\underline{\underline{A}}_d - \underline{\underline{B}}_d\,\underline{\underline{K}}\right)\underline{x}_k .
+  }
+  \label{eq:bg-closed-loop}
+\end{equation}
+The gain $\mathrm{\underline{\underline{K}}}$ must therefore be chosen so that all
+eigenvalues of
+$\mathrm{\underline{\underline{A}}_d - \underline{\underline{B}}_d\,\underline{\underline{K}}}$
+lie inside the unit circle.
+
+\subsubsection{Linear Quadratic Regulator}\label{sec:bg-lqr}
+
+The linear-quadratic regulator (LQR) chooses the gain
+$\mathrm{\underline{\underline{K}}}$ that minimises the cost
+\begin{equation}
+  \mathrm{
+    J = \sum_{k=0}^{\infty}
+        \left( \underline{x}_k^T \underline{\underline{Q}}\,\underline{x}_k
+             + \underline{u}_k^T \underline{\underline{R}}\,\underline{u}_k \right),
+  }
+  \label{eq:bg-lqr-cost}
+\end{equation}
+where the weighting matrices $\mathrm{\underline{\underline{Q}} \succeq 0}$ and
+$\mathrm{\underline{\underline{R}} \succ 0}$ set the trade-off between keeping the state
+small and using little control effort. The optimal gain is
+\begin{equation}
+  \mathrm{
+    \underline{\underline{K}} =
+      \left(\underline{\underline{R}} + \underline{\underline{B}}_d^T \underline{\underline{P}}\,\underline{\underline{B}}_d\right)^{-1}
+      \underline{\underline{B}}_d^T \underline{\underline{P}}\,\underline{\underline{A}}_d ,
+  }
+  \label{eq:bg-lqr-gain}
+\end{equation}
+where $\mathrm{\underline{\underline{P}}}$ is the solution of the discrete algebraic
+Riccati equation
+\begin{equation}
+  \mathrm{
+    \underline{\underline{P}} =
+      \underline{\underline{A}}_d^T \underline{\underline{P}}\,\underline{\underline{A}}_d
+      - \underline{\underline{A}}_d^T \underline{\underline{P}}\,\underline{\underline{B}}_d
+        \left(\underline{\underline{R}} + \underline{\underline{B}}_d^T \underline{\underline{P}}\,\underline{\underline{B}}_d\right)^{-1}
+        \underline{\underline{B}}_d^T \underline{\underline{P}}\,\underline{\underline{A}}_d
+      + \underline{\underline{Q}}
+  }
+  \label{eq:bg-dare}
+\end{equation}
+\cite{anderson2007optimal}. If
+$\mathrm{(\underline{\underline{A}}_d, \underline{\underline{B}}_d)}$
+is stabilisable and
+$\mathrm{(\underline{\underline{A}}_d, \underline{\underline{Q}}^{1/2})}$ is
+detectable, the closed loop \eqref{eq:bg-closed-loop} is stable.
+
+The weights in \eqref{eq:bg-lqr-cost} have no direct physical meaning, which
+makes them hard to choose. A common heuristic, known as Bryson's rule, picks
+diagonal weights from the largest acceptable value of each state and input:
+\begin{equation}
+  \mathrm{
+    Q_{ii} = \frac{1}{\left(x_{i,max}\right)^2}, \qquad
+    R_{jj} = \frac{1}{\left(u_{j,max}\right)^2} .
+  }
+  \label{eq:bg-bryson}
+\end{equation}
+The designer then tunes the controller in physical terms, for example by stating
+how far the robot may tilt or how much voltage the motors may receive.
+
+To make the robot drive rather than stand still, the controller can regulate the
+error to a moving reference instead:
+% SegwayCode/src/control/controller.rs, Lqr::update (volts_per_wheel_rate * omega_ref - K * error).
+\begin{equation}
+  \mathrm{
+    \underline{u}_k = -\underline{\underline{K}}\left(\underline{x}_k - \underline{x}_{ref,k}\right) + \underline{u}_{ff,k} .
+  }
+  \label{eq:bg-control-law}
+\end{equation}
+The feed-forward voltage $\mathrm{\underline{u}_{ff,k}}$ is what the motors need to
+hold the commanded wheel speeds against their back-EMF and friction, so that the
+feedback only has to correct errors.
+
+\subsection{State estimation}\label{sec:bg-estimation}
+
+The LQR needs the full state, but the sensors only measure parts of it, and with
+noise. A low-cost inertial measurement unit (IMU) contains a gyroscope, which
+measures angular rate, and an accelerometer, which measures acceleration,
+including the direction of gravity. Integrating the gyroscope gives the pitch
+angle, but any bias makes the result drift. The accelerometer gives an absolute
+pitch angle, but it is noisy and is disturbed whenever the robot accelerates.
+
+A \emph{complementary filter} combines the two: it trusts the gyroscope over
+short time scales and the accelerometer over long ones. In its simplest form,
+\begin{equation}
+  \mathrm{
+    \hat{\theta}_{b,k} = \alpha\left(\hat{\theta}_{b,k-1} + \omega_k T_s\right)
+                   + (1-\alpha)\,\theta_{acc,k},
+    \qquad 0 < \alpha < 1,
+  }
+  \label{eq:bg-complementary}
+\end{equation}
+where $\mathrm{\omega_k}$ is the measured pitch rate and $\mathrm{\theta_{acc,k}}$ the
+pitch angle computed from the accelerometer. Mahony et~al.\ give a general,
+nonlinear form of this filter for attitude estimation with low-cost IMUs, which
+also estimates the gyroscope bias~\cite{mahony2008complementary}.
+
+The \emph{Kalman filter} goes further: it uses a model of the whole system
+\cite{kalman1960}. At each sample it predicts the state from the previous
+estimate and the applied input, and then corrects the prediction with the new
+measurements
+$\mathrm{\underline{y}_k = \underline{\underline{C}}\,\underline{x}_k + \underline{v}_k}$:
+\begin{align}
+  \mathrm{\hat{\underline{x}}_k^-} &= \mathrm{\underline{\underline{A}}_d\,\hat{\underline{x}}_{k-1} + \underline{\underline{B}}_d\,\underline{u}_{k-1},} \\
+  \mathrm{\underline{\underline{\Sigma}}_k^-} &= \mathrm{\underline{\underline{A}}_d\,\underline{\underline{\Sigma}}_{k-1}\underline{\underline{A}}_d^T + \underline{\underline{W}},} \\
+  \mathrm{\underline{\underline{K}}_{f,k}} &= \mathrm{\underline{\underline{\Sigma}}_k^- \underline{\underline{C}}^T\left(\underline{\underline{C}}\,\underline{\underline{\Sigma}}_k^- \underline{\underline{C}}^T + \underline{\underline{V}}\right)^{-1},} \\
+  \mathrm{\hat{\underline{x}}_k} &= \mathrm{\hat{\underline{x}}_k^- + \underline{\underline{K}}_{f,k}\left(\underline{y}_k - \underline{\underline{C}}\,\hat{\underline{x}}_k^-\right),} \\
+  \mathrm{\underline{\underline{\Sigma}}_k} &= \mathrm{\underline{\underline{\Sigma}}_k^- - \underline{\underline{K}}_{f,k}\,\underline{\underline{C}}\,\underline{\underline{\Sigma}}_k^- .}
+\end{align}
+Here $\mathrm{\underline{\underline{K}}_{f,k}}$ is the Kalman gain,
+$\mathrm{\underline{\underline{\Sigma}}}$ is the covariance of the estimation error, and
+$\mathrm{\underline{\underline{W}}}$ and $\mathrm{\underline{\underline{V}}}$ are the covariances
+of the process noise and the measurement noise. Their ratio decides
+how much the filter trusts the model compared with the measurements. Combined
+with an LQR, the result is the linear-quadratic Gaussian (LQG)
+controller~\cite{anderson2007optimal}.
+
+Because the Kalman filter has a model, it can estimate states that no sensor
+measures, as long as they affect the measurements through the dynamics (that is,
+as long as they are observable). This is
+what lets it act as a virtual sensor. On a balancing robot, the voltage applied
+to the motors, together with how the body responds, says how the wheels must be
+moving, even without encoders. The accuracy then depends on the model, so other
+measurements, such as a distance to a wall or the rate of turning, are needed
+to keep the estimate from drifting.
+
+% SegwayCode/src/control/kalman.rs: states, measurements and process noise.
+On the robot in this project the two filters are combined. The pitch angle from
+the complementary filter is one of four measurements given to the Kalman filter,
+together with the pitch rate and the yaw rate from the gyroscope and the distance
+to a wall from a time-of-flight sensor. The position of the wall is estimated as
+a seventh state, next to the three angles and their rates. The motors are the
+least certain part of the model, so the process noise covariance
+$\mathrm{\underline{\underline{W}}}$ is not constant but grows with the applied
+motor voltage. Not everything can be recovered in this way. In the model, the
+measurements stay the same if the robot and the wall are moved together, or if
+the robot starts with a different heading, so the position and the heading are
+only known relative to where the robot started.
+
+\subsection{Hardware platform}\label{sec:bg-hardware}
+
+The ESP32-S3 is a low-cost microcontroller with two 32-bit Xtensa LX7 cores at
+up to 240\,MHz, and integrated WiFi and Bluetooth Low
+Energy~\cite{esp32s3-datasheet}. With two cores, a time-critical control loop
+can run on one core while the other handles the network. MEMS inertial sensors,
+which combine a three-axis accelerometer and a three-axis gyroscope in one chip,
+are produced in large volumes for consumer electronics and cost little.
+Time-of-flight distance sensors measure distance by timing how long pulses of
+infrared light take to reflect off a surface and return. DC motors are driven
+through an H-bridge, where pulse-width modulation sets the average voltage
+across each motor.

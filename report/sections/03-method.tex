@@ -3,7 +3,7 @@
   \subsection{System Definition}
     \subsubsection{Coordinate System}
     \subsubsection{Generalized Coordinates}
-    \subsubsection{Physical Parameters and Assumptions}
+    \subsubsection{Physical Parameters and Assumptions}\label{sec:method-assumptions}
 
     We assume that the segway remains falt on the ground which enforces
     \[
@@ -104,7 +104,9 @@
           \tag{\theequation}
         \label{eq:kinetic_wheels}
       \]
-      from the assumetions in section 2.1.3 we get the total energy
+      The rotors of the motors also store kinetic energy. They are geared to the wheels and turn with the wheels relative to the body. This adds a term with $\mathrm{J_m}$, the inertia of one rotor times the gear ratio squared, whose value is an estimate and has not been measured. \\
+      % J_m is rotor_inertia in SegwayCode/src/config.rs (5e-5 kg m^2, marked ESTIMATE), used in model.rs.
+      From the assumptions in \cref{sec:method-assumptions} we get the total energy
       \[
         \refstepcounter{equation}
           \mathrm{
@@ -112,7 +114,8 @@
               E_K &= \frac{m_b}{2} \, \Bigl( \frac{l_w^2}{4} \, ( \dot{\theta}_{w_{left}} + \dot{\theta}_{w_{right}} )^2 + l_b^2 \, \bigl( \dot{\theta}_b^2 + \frac{l_w^2}{L^2} \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} )^2 \, sin^2(\theta_b) \bigr) \Bigr) + \\
                   & \quad + \frac{m_b \, l_b \, l_w}{2} \, ( \dot{\theta}_{w_{left}}  + \dot{\theta}_{w_{right}} ) \, \dot{\theta}_b \, cos(\theta_b)  + \frac{I_{b_{yy}}}{2} \, \dot{\theta}_b^2 + \\
                   & \quad + \frac{l_w^2}{2 \, L^2} \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} )^2 \, \bigl( I_{b_{xx}} \, sin^2(\theta_b) + I_{b_{zz}} \, cos^2(\theta_b) \bigr) + \frac{m_w \, l_w^2}{2} \, ( \dot{\theta}_{w_{left}}^2 + \dot{\theta}_{w_{right}}^2 ) + \\
-                  & \quad + \frac{I_{w_{xx}}}{2} \, ( \dot{\theta}_{w_{left}}^2 + \dot{\theta}_{w_{right}}^2 ) + \frac{I_{w_{zz}} \, l_w^2}{L^2} \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} )^2
+                  & \quad + \frac{I_{w_{xx}}}{2} \, ( \dot{\theta}_{w_{left}}^2 + \dot{\theta}_{w_{right}}^2 ) + \frac{I_{w_{zz}} \, l_w^2}{L^2} \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} )^2 + \\
+                  & \quad + \frac{J_m}{2} \, \Bigl( ( \dot{\theta}_{w_{left}} - \dot{\theta}_b )^2 + ( \dot{\theta}_{w_{right}} - \dot{\theta}_b )^2 \Bigr)
             \end{aligned}
           }
           \tag{\theequation}
