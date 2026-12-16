@@ -146,3 +146,101 @@
 \subsection{Controller Design}
     \subsubsection{LQR Design}
     \subsubsection{Selection of Weighting Matrices}
+
+\subsection{Mechanical Design}\label{sec:method-mechanical}
+
+The body of the robot was designed in CAD and manufactured by 3D printing.
+This subsection describes how the body was designed and made.
+The resulting design is described in \cref{sec:mechanical-design}.
+
+  \subsubsection{Requirements}\label{sec:method-requirements}
+
+  The body had to
+  \begin{itemize}
+    \item house the power bank and the battery holder, which are by far the heaviest and bulkiest components (\cref{tab:component-dimensions}), so that the centre of mass lies high above the wheel axle and directly over it;
+    \item leave the connector ports on the short side of the power bank accessible;
+    \item give each of the lighter components (the microcontroller, the USB-C PD trigger, the IMU and the distance sensor) a place of its own;
+    \item hold the two gear motors with their wheels;
+    \item be compact and lightweight, so that the robot is easy to transport and manoeuvre
+  \end{itemize}
+  The requirement on the centre of mass comes from the model.
+  The distance $\mathrm{l_b}$ from the axle to the centre of mass of the body sets how fast the robot falls when it starts to tilt, and a longer distance gives the controller more time to react.
+  This is explained further in \cref{sec:mechanical-design}.
+
+  \subsubsection{CAD Tool}\label{sec:method-cad-tool}
+
+  The body was modelled in Onshape, a parametric CAD program that runs in the web browser.
+  Onshape was chosen for three reasons.
+  First, students get free access to the full program through its education plan~\cite{onshape-education}.
+  Second, nothing has to be installed, making setup easy and fast.
+  Third, Onshape has a public REST API~\cite{onshape-api}.
+  Through it, Claude Code, the AI assistant that was also used for the software, could read the model and make changes to it in the same workflow as the rest of the project.
+
+  Because the model is parametric, it is built from features with dimensions that can be changed afterwards.
+  A change, for example a wider compartment, therefore updates the rest of the model, which keeps the cost of each design iteration low.
+
+  \subsubsection{Iterative Design}\label{sec:method-iterative}
+
+  The body was developed in a loop of design, print and test (\cref{fig:design-loop}).
+  For each version, the model was exported from Onshape as an STL file, sliced in PrusaSlicer~\cite{prusaslicer} and printed.
+  The print was then tested by fitting the real components and screws into it and assembling the robot.
+  Problems found in this test were noted and fixed in the model before the next print.
+  No simulations, such as stress analysis, were made of the body; all testing was done on the printed parts.
+
+  \begin{figure}[htbp]
+    \centering
+    \begin{tikzpicture}[
+        font=\small,
+        stage/.style={draw, rounded corners=2pt, align=center, minimum width=2.6cm, minimum height=0.85cm, fill=white},
+        flow/.style={-{Stealth[length=2mm]}, thick},
+        lbl/.style={font=\footnotesize, fill=white, inner sep=1.5pt},
+      ]
+      \node[stage] (cad) at (0,0) {model in\\Onshape};
+      \node[stage] (slice) at (3.6,0) {export STL,\\slice};
+      \node[stage] (print) at (7.2,0) {3D print};
+      \node[stage] (test) at (7.2,-1.8) {test-fit components\\and assemble};
+      \node[stage] (fix) at (0,-1.8) {list problems};
+      \draw[flow] (cad) -- (slice);
+      \draw[flow] (slice) -- (print);
+      \draw[flow] (print) -- (test);
+      \draw[flow] (test) -- (fix);
+      \draw[flow] (fix) -- node[lbl, left=2pt] {revise} (cad);
+    \end{tikzpicture}
+    \caption{The design, print and test loop used for the body.}
+    \label{fig:design-loop}
+  \end{figure}
+
+  Two versions of the body were printed.
+  The test of the first version showed that the battery holder had no place of its own above the axle, that the screws in the underside had play, and that the lighter components had nowhere to be mounted.
+  These problems, and how the final version solves them, are described in \cref{sec:cad-v1}.
+
+  \subsubsection{Manufacturing}\label{sec:method-manufacturing}
+
+  The body was made by fused deposition modelling (FDM), where melted plastic is laid down layer by layer.
+  3D printing was chosen because a printer was available, the material is cheap and the prints are light.
+  A print is also ready in hours rather than days, which makes the loop in \cref{fig:design-loop} fast.
+  Shapes such as the closed compartments are easy to print, but would be hard to make by other methods.
+  Cheap material, a printer that was already available and short iterations fit the frugal engineering perspective of the project.
+
+  Both versions were printed in one piece on a Prusa CORE One~\cite{prusa-coreone} with a 0.4\,mm nozzle.
+  The material was PLA, which is easy to print and stiff enough for a small robot.
+  The print settings are listed in \cref{tab:print-settings}.
+
+  \begin{table}[htbp]
+    \centering
+    \caption{Print settings used for both versions of the body, from the PrusaSlicer profile \enquote{0.20mm SPEED @COREONE 0.4}.}
+    \label{tab:print-settings}
+    \begin{tabular}{@{}ll@{}}
+      \toprule
+      Setting         & Value \\
+      \midrule
+      Printer         & Prusa CORE One \\
+      Nozzle diameter & 0.4\,mm \\
+      Material        & Prusament PLA \\
+      Layer height    & 0.20\,mm \\
+      Perimeters      & 2 \\
+      Infill density  & 15\,\% \\
+      Supports        & enabled \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
