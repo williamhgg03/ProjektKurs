@@ -142,7 +142,7 @@ A WS2812 strip with its data line on A7 (GPIO14) shows what the server's **LED s
 2. **IMU mounting:** set `IMU_FORWARD` / `IMU_LEFT` / `IMU_UP` in `src/config.rs`. Tilt the robot forward and check that the logged pitch goes positive.
 3. **Motor direction:** with the wheels in the air, positive duty must drive the robot forward. Use `MOTOR_LEFT_INVERT` / `MOTOR_RIGHT_INVERT` to correct it.
 4. **ToF mounting:** check `TOF_HEIGHT_M`, `TOF_X_OFFSET_M` and `TOF_FACING_FORWARD` in `src/config.rs`. With the robot upright and facing a wall, `tof_x_m` must match a tape measure from the axle to the wall.
-5. **Model:** check `config::ROBOT`, especially the wheel track (`WHEEL_TRACK_M`, marked VERIFY) and the motor's winding resistance (`rm`, marked MEASURE: multimeter across a motor's terminals, turning the shaft a little between readings and taking the lowest). `MOTOR_SUPPLY_V` must match the motor supply.
+5. **Model:** check `config::ROBOT`, especially the motor's winding resistance (`rm`, marked MEASURE: multimeter across a motor's terminals, turning the shaft a little between readings and taking the lowest). `MOTOR_SUPPLY_V` must match the motor supply.
 6. **First balance:** hold the robot with the wheels free, enable it and tilt it by hand. The wheels must drive towards the lean. Check that `kf_pitch_deg` follows `pitch_deg` in the telemetry before letting go.
 7. **WiFi:** `cp wifi.env.example wifi.env` and fill it in, or copy the one from `hello_esp32`.
 

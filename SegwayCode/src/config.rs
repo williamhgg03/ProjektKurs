@@ -90,15 +90,17 @@ const WHEEL_MASS_KG: f64 = 0.028;
 const BODY_MASS_KG: f64 = TOTAL_MASS_KG - 2.0 * WHEEL_MASS_KG;
 const WHEEL_DIAMETER_M: f64 = 0.045_65;
 const WHEEL_WIDTH_M: f64 = 0.0175;
-/// !!! VERIFY: distance between the wheel centres. The branch measured 101 mm across the
-/// wheels; centre to centre that is 101 mm minus one wheel width.
-const WHEEL_TRACK_M: f64 = 0.094 - WHEEL_WIDTH_M;
+/// Distance between the wheel centres: measured 105 mm across the outer faces of the wheels,
+/// minus one wheel width. (Runs up to 053 used 94 mm, so 76.5 mm between the centres.)
+const WHEEL_TRACK_M: f64 = 0.105 - WHEEL_WIDTH_M;
 /// Wheel axle to the body's centre of mass.
 const COM_HEIGHT_M: f64 = 0.0594;
-/// Body as a box: depth (x), width (y), height (z).
-const BODY_DEPTH_M: f64 = 0.026;
-const BODY_WIDTH_M: f64 = 0.101 - WHEEL_WIDTH_M;
-const BODY_HEIGHT_M: f64 = 0.155 + 0.015;
+/// Body as a box: depth (x), width (y), height (z), from the final CAD model (CAD/GADGET
+/// model.stl) without the sensor compartments, which make it 35.5 mm deep.
+/// (Runs up to 053 used 26 x 83.5 x 170 mm.)
+const BODY_DEPTH_M: f64 = 0.0285;
+const BODY_WIDTH_M: f64 = 0.065;
+const BODY_HEIGHT_M: f64 = 0.1784;
 
 pub const ROBOT: Params = Params {
     body_mass: BODY_MASS_KG,

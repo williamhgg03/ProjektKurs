@@ -327,7 +327,8 @@ The model is discretised at the 200\,Hz rate of the loop.
 \paragraph{Gain design.}
 The weights follow Bryson's rule \eqref{eq:bg-bryson} and are set by five limits, which can be changed on the web page while the robot runs.
 The default limits are a position error of 0.3\,m, a pitch of 20\textdegree{}, a speed error of 0.5\,m/s, a pitch rate of 150\,\textdegree/s and a motor voltage of 9\,V.
-Each time they change, the robot solves the Riccati equation \eqref{eq:bg-dare} itself, with a structure-preserving doubling algorithm~\cite{chu2004structure}.
+The tests in \cref{sec:results} were made with other limits, which are given in \cref{tab:lqr-limits}.
+Each time the limits change, the robot solves the Riccati equation \eqref{eq:bg-dare} itself, with a structure-preserving doubling algorithm~\cite{chu2004structure}.
 This is done on core~0, since it takes too long for a control cycle, and the new gains are used only if they make the closed loop \eqref{eq:bg-closed-loop} stable.
 
 \paragraph{Kalman filter.}
@@ -356,13 +357,16 @@ The reference is kept within 0.15\,m of the estimated position, so that a robot 
 
 \paragraph{Tests in simulation.}
 The controller and the filter do not depend on the hardware, so the same code can be run on a computer against a simulation of the nonlinear model with sensor noise, sensor delay and the 9\,V limit.
-The simulated robot kept its balance in all tested cases, with
+With the default limits, the simulated robot kept its balance in all tested cases, with
 \begin{itemize}
   \item a body mass and size between 0.8 and 1.2 times the modelled values, combined with sensor delays of 1--9\,ms; and
   \item motors with 0.4--1.6 times the modelled torque and 0--3 times the modelled rotor inertia, combined with sensor delays of 3--7\,ms.
 \end{itemize}
 The default limits and the noise levels of the filter were chosen with these simulations.
+With the limits used in the tests in \cref{sec:results}, the simulated robot also kept its balance in all of these cases, but it held its position less well: after the first three seconds it moved up to 16\,cm from where it started, compared with about 2\,cm with the default limits.
 % SegwayCode/host_tests/controller.rs, all 19 tests pass: robust_to_delay_and_model_errors, robust_to_motor_errors.
+% The 61 cases of those two tests, rerun with the limits in tab:lqr-limits: no falls, max |x| after 3 s 0.160 m (default 0.021 m).
+% The tests themselves require less than 0.05 m, so they fail with those limits.
 
 \subsubsection{Communication and memory}\label{sec:fw-communication}
 

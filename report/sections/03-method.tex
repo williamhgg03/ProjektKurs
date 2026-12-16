@@ -1,58 +1,106 @@
 \section{Method}\label{sec:method}
 
+This section derives the mathematical model of the robot and the balance
+controller designed from it. The nonlinear equations of motion are derived with
+Lagrangian mechanics, linearised about the upright position, and used to design
+a linear-quadratic regulator (LQR).
+% Derivation: segway.tex on the segway-math branch. Parameters, matrices and weights as in
+% SegwayCode/src/config.rs, control/model.rs and control/lqr.rs.
+
   \subsection{System Definition}
-    \subsubsection{Coordinate System}
+    \subsubsection{Coordinate System}\label{sec:method-coordinates}
+
+    The x axis is horizontal and points forwards when the robot starts, the y axis points to the left and the z axis points upwards. The robot has turned by the yaw angle $\varphi$, which is positive when it turns to the left. The pitch angle $\mathrm{\theta_b}$ of the body is zero when the robot stands upright and positive when it leans forwards. The angles $\mathrm{\theta_{w_{left}}}$ and $\mathrm{\theta_{w_{right}}}$ of the wheels are measured relative to the ground, not to the body, and are positive when the wheels roll forwards.
+
     \subsubsection{Generalized Coordinates}
+
+    The configuration of the robot is described by three generalized coordinates, the angles of the two wheels and the pitch angle of the body,
+    \begin{equation}
+      \mathrm{
+        \underline{q} =
+          \begin{bmatrix}
+            \mathrm{\theta_{w_{left}}} & \mathrm{\theta_{w_{right}}} & \mathrm{\theta_b}
+          \end{bmatrix}^T
+      }.
+      \label{eq:method-q}
+    \end{equation}
+    The position and the yaw angle of the robot follow from the wheel angles, as shown in \cref{sec:method-kinematics}.
+
     \subsubsection{Physical Parameters and Assumptions}\label{sec:method-assumptions}
 
-    We assume that the segway remains falt on the ground which enforces
+    The body and the wheels are assumed to be rigid, with the body as a uniform box and the wheels as uniform discs. The centre of mass of the body is assumed to lie midway between the wheels and, when the robot is upright, directly above the axle. No external forces other than gravity and the contact with the floor are included.
+
+    We assume that the robot remains on flat ground, which gives the height of the axle
     \[
       \refstepcounter{equation}
         \mathrm{
           z_w \triangleq l_w
-        }
+        }.
         \tag{\theequation}
       \label{eq:height}
     \]
-    further more for easier calculation we choose refrence level to be
+    Furthermore, for easier calculation, we choose the reference level to be
     \[
       \refstepcounter{equation}
         \mathrm{
           z_0 \triangleq 0
         }.
         \tag{\theequation}
-      \label{eq:refrence_level}
+      \label{eq:reference_level}
     \]
-    Due to the symmetry the yaw angel for the body and wheels we get
+    The wheels are attached to the body and turn with it, so the yaw angles of the body and the wheels are the same:
     \[
       \refstepcounter{equation}
         \mathrm{
           \varphi \triangleq \varphi_b = \varphi_w
         }.
         \tag{\theequation}
-      \label{eq:wheel_angel}
+      \label{eq:wheel_angle}
     \]
-    and we enforce no slip condition
-    \[
-      \refstepcounter{equation}
-        \mathrm{
-          \begin{aligned}
-            x_b &= x_w + x_0 + l_b \, sin(\theta_b) \, cos(\varphi_b) \\
-            y_b &= y_w + y_0 + l_b \, sin(\theta_b) \, sin(\varphi_b) \\
-            z_b &= z_w + z_0 + l_b \, cos(\theta_b)
-          \end{aligned}
-          }.
-        \tag{\theequation}
-      \label{eq:no_slip}
-    \]
-    the postiosons are assumed to be the mittle point of the segway.
+    Finally, the wheels are assumed to roll without slipping, which is expressed in \cref{sec:method-kinematics}.
 
+    The parameters of the model are listed in \cref{tab:model-parameters}. The moments of inertia are calculated with \eqref{eq:bg-inertia-box} and \eqref{eq:bg-inertia-disc}. The back-EMF constant is calculated from the no-load speed of the motor, 300\,rpm at 6\,V~\cite{joyit-commotor03}, and in SI units the torque constant has the same value. The resistance, the gearbox efficiency, the friction and the rotor inertia of the motors were not measured, and their values are estimates.
 
+    % SegwayCode/src/config.rs, ROBOT. Inertias from box_inertia and disc_inertia in model.rs.
+    \begin{table}[htbp]
+      \centering
+      \caption{Parameters of the model, as used by the balance controller. The motor parameters are given at the wheel, after the gearbox.}
+      \label{tab:model-parameters}
+      \begin{tabular}{@{}llll@{}}
+        \toprule
+        Symbol & Parameter & Value & Source \\
+        \midrule
+        $\mathrm{m_b}$        & Mass of the body, without wheels        & 0.4091\,kg & measured \\
+        $\mathrm{m_w}$        & Mass of one wheel                       & 0.028\,kg & measured \\
+        $\mathrm{l_b}$        & Height of the centre of mass above the axle & 59.4\,mm & measured \\
+        $\mathrm{l_w}$        & Wheel radius                            & 22.8\,mm & measured \\
+        $\mathrm{b_w}$        & Wheel width                             & 17.5\,mm & measured \\
+        $\mathrm{L}$          & Distance between the wheel centres      & 76.5\,mm & see text \\
+        $\mathrm{d \times w \times h}$ & Body depth, width and height & $26 \times 83.5 \times 170$\,mm & see text \\
+        $\mathrm{I_{b_{xx}}}$ & Roll inertia of the body                & $1.22 \cdot 10^{-3}$\,kg\,m\textsuperscript{2} & calculated \\
+        $\mathrm{I_{b_{yy}}}$ & Pitch inertia of the body               & $1.01 \cdot 10^{-3}$\,kg\,m\textsuperscript{2} & calculated \\
+        $\mathrm{I_{b_{zz}}}$ & Yaw inertia of the body                 & $2.61 \cdot 10^{-4}$\,kg\,m\textsuperscript{2} & calculated \\
+        $\mathrm{I_{w_{xx}}}$ & Inertia of a wheel about the axle       & $7.29 \cdot 10^{-6}$\,kg\,m\textsuperscript{2} & calculated \\
+        $\mathrm{I_{w_{zz}}}$ & Inertia of a wheel about a vertical axis & $4.36 \cdot 10^{-6}$\,kg\,m\textsuperscript{2} & calculated \\
+        $\mathrm{K_e}$        & Back-EMF constant                       & 0.191\,V\,s/rad & calculated \\
+        $\mathrm{K_t}$        & Torque constant                         & 0.191\,N\,m/A & calculated \\
+        $\mathrm{R_m}$        & Winding resistance                      & 10\,$\Omega$ & estimated \\
+        $\eta$                & Gearbox efficiency                      & 0.8 & estimated \\
+        $\mathrm{b_f}$        & Viscous friction                        & 0.001\,N\,m\,s/rad & estimated \\
+        $\mathrm{J_m}$        & Rotor inertia                           & $5 \cdot 10^{-5}$\,kg\,m\textsuperscript{2} & estimated \\
+        $\mathrm{g}$          & Gravitational acceleration              & 9.81\,m/s\textsuperscript{2} & \\
+        \bottomrule
+      \end{tabular}
+    \end{table}
 
-  \subsection{Kinematic Modelling}
+    Some of the dimensions differ from the finished robot. The distance between the wheel centres was later measured to be 87.5\,mm, and in the final CAD model (\cref{fig:final-model}) the body without the compartments is 28.5\,mm deep, 65\,mm wide and 178.4\,mm high. The values in the table are kept here because they are the ones the robot used in all tests. The difference has little effect on the balance controller: calculated with the corrected dimensions, none of the gains in \eqref{eq:method-gain} changes by more than 4\,\%.
+    % 105 mm across the outer faces of the wheels, minus one wheel width. Body from CAD/GADGET model.stl.
+    % Gains compared with lqr::design: largest change 3.9 % (pitch rate).
+
+  \subsection{Kinematic Modelling}\label{sec:method-kinematics}
     \subsubsection{Position Vector}
 
-    Since the Segway consists of a body and two wheels, its configuration is described by multiple generalized coordinates. As introduced in (\ref{eq:generalized_coordinates}), the generalized coordinate for the position vecotor collapse such that
+    Since the robot consists of a body and two wheels, the positions of three centres of mass are needed to describe it. They are collected in the position vector
     \[
       \refstepcounter{equation}
         \mathrm{
@@ -64,11 +112,34 @@
         \tag{\theequation}
       \label{eq:position_vector}
     \]
-    where the subscript b and w is for body and wheel.
+    where the subscripts b and w stand for body and wheel. The point midway between the wheels has the position $\mathrm{(x_w, y_w, z_w)}$. The centre of mass of the body lies a distance $\mathrm{l_b}$ from it, in the direction given by the pitch and yaw angles:
+    \[
+      \refstepcounter{equation}
+        \mathrm{
+          \begin{aligned}
+            \mathrm{x_b} &\mathrm{{} = x_w + x_0 + l_b \, \sin(\theta_b) \, \cos(\varphi_b)} \\
+            \mathrm{y_b} &\mathrm{{} = y_w + y_0 + l_b \, \sin(\theta_b) \, \sin(\varphi_b)} \\
+            \mathrm{z_b} &\mathrm{{} = z_w + z_0 + l_b \, \cos(\theta_b)}
+          \end{aligned}
+          }.
+        \tag{\theequation}
+      \label{eq:body_position}
+    \]
+    The constants $\mathrm{x_0}$ and $\mathrm{y_0}$ depend only on where the origin is placed and disappear when the velocities are calculated. The wheels are placed half the distance $\mathrm{L}$ to each side:
+    \begin{equation}
+      \mathrm{
+        \begin{aligned}
+          \mathrm{x_{w_{left}}}  &\mathrm{{} = x_w - \frac{L}{2} \, \sin(\varphi_w),} & \qquad \mathrm{y_{w_{left}}}  &\mathrm{{} = y_w + \frac{L}{2} \, \cos(\varphi_w),} \\
+          \mathrm{x_{w_{right}}} &\mathrm{{} = x_w + \frac{L}{2} \, \sin(\varphi_w),} & \qquad \mathrm{y_{w_{right}}} &\mathrm{{} = y_w - \frac{L}{2} \, \cos(\varphi_w),} \\
+          \mathrm{z_{w_{left}}}  &\mathrm{{} = z_{w_{right}} = z_w .}
+        \end{aligned}
+      }
+      \label{eq:wheel_positions}
+    \end{equation}
 
     \subsubsection{Angular Vector}
 
-    Due to this being a specific case for generalized coordinate as of above it will collapse such that
+    The angles of the body and the wheels are collected in the same way:
     \[
       \refstepcounter{equation}
         \mathrm{
@@ -80,20 +151,30 @@
         \tag{\theequation}
       \label{eq:angular_vector}
     \]
-    where the same subscript as above continue.
+    These angles are not independent, since $\mathrm{\varphi_b}$ and $\mathrm{\varphi_w}$ are equal and follow from the wheel angles. When the wheels roll without slipping, each wheel moves forwards at the speed $\mathrm{l_w\,\dot{\theta}_w}$, and the velocity and the yaw rate of the robot are
+    \begin{equation}
+      \mathrm{
+        \begin{aligned}
+          \mathrm{\dot{x}_w} &\mathrm{{} = \frac{l_w}{2} \, ( \dot{\theta}_{w_{left}} + \dot{\theta}_{w_{right}} ) \, \cos(\varphi_w),} \\
+          \mathrm{\dot{y}_w} &\mathrm{{} = \frac{l_w}{2} \, ( \dot{\theta}_{w_{left}} + \dot{\theta}_{w_{right}} ) \, \sin(\varphi_w),} \\
+          \mathrm{\dot{\varphi}_w} &\mathrm{{} = \frac{l_w}{L} \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} ).}
+        \end{aligned}
+      }
+      \label{eq:no_slip}
+    \end{equation}
+    This is the no-slip condition. It removes the position and the yaw angle from the energies, so that only the three generalized coordinates in \eqref{eq:method-q} remain.
 
   \subsection{Energy Formulation}
     \subsubsection{Kinetic Energy}
 
-      The kinetic energy can be divided up by the body and wheels so the kinetic energys defined by \ref{eq:translational_energy} and \ref{eq:rotational_energy}
-
+      The kinetic energy can be divided between the body and the wheels. With \eqref{eq:translational_energy} and \eqref{eq:rotational_energy}, the two parts are
       \[
         \refstepcounter{equation}
           \mathrm{
-            E_K^{body} = \frac{1}{2} \, m_b \, ( \dot{x}_b^2 + \dot{y}_b^2 + \dot{z}_b^2 ) + \frac{1}{2} \, I_{b_{yy}} \, \dot{\theta}_b^2+ \frac{1}{2} \, ( I_{b_{xx}} \, sin^2(\theta_b) + I_{b_{zz}} \, cos^2(\theta_b) ) \, \dot{\varphi}_b^2
+            E_K^{body} = \frac{1}{2} \, m_b \, ( \dot{x}_b^2 + \dot{y}_b^2 + \dot{z}_b^2 ) + \frac{1}{2} \, I_{b_{yy}} \, \dot{\theta}_b^2+ \frac{1}{2} \, ( I_{b_{xx}} \, \sin^2(\theta_b) + I_{b_{zz}} \, \cos^2(\theta_b) ) \, \dot{\varphi}_b^2
           }
           \tag{\theequation}
-        \label{eq:kinteic_body}
+        \label{eq:kinetic_body}
       \]
       and
       \[
@@ -104,45 +185,358 @@
           \tag{\theequation}
         \label{eq:kinetic_wheels}
       \]
-      The rotors of the motors also store kinetic energy. They are geared to the wheels and turn with the wheels relative to the body. This adds a term with $\mathrm{J_m}$, the inertia of one rotor times the gear ratio squared, whose value is an estimate and has not been measured. \\
+      The rotors of the motors also store kinetic energy. They are geared to the wheels and turn with the wheels relative to the body. This adds a term with $\mathrm{J_m}$, the inertia of one rotor times the gear ratio squared, whose value is an estimate and has not been measured.
       % J_m is rotor_inertia in SegwayCode/src/config.rs (5e-5 kg m^2, marked ESTIMATE), used in model.rs.
-      From the assumptions in \cref{sec:method-assumptions} we get the total energy
+
+      With the assumptions in \cref{sec:method-assumptions} and the velocities from \eqref{eq:body_position}--\eqref{eq:no_slip}, the total kinetic energy becomes
       \[
         \refstepcounter{equation}
           \mathrm{
             \begin{aligned}
-              E_K &= \frac{m_b}{2} \, \Bigl( \frac{l_w^2}{4} \, ( \dot{\theta}_{w_{left}} + \dot{\theta}_{w_{right}} )^2 + l_b^2 \, \bigl( \dot{\theta}_b^2 + \frac{l_w^2}{L^2} \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} )^2 \, sin^2(\theta_b) \bigr) \Bigr) + \\
-                  & \quad + \frac{m_b \, l_b \, l_w}{2} \, ( \dot{\theta}_{w_{left}}  + \dot{\theta}_{w_{right}} ) \, \dot{\theta}_b \, cos(\theta_b)  + \frac{I_{b_{yy}}}{2} \, \dot{\theta}_b^2 + \\
-                  & \quad + \frac{l_w^2}{2 \, L^2} \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} )^2 \, \bigl( I_{b_{xx}} \, sin^2(\theta_b) + I_{b_{zz}} \, cos^2(\theta_b) \bigr) + \frac{m_w \, l_w^2}{2} \, ( \dot{\theta}_{w_{left}}^2 + \dot{\theta}_{w_{right}}^2 ) + \\
-                  & \quad + \frac{I_{w_{xx}}}{2} \, ( \dot{\theta}_{w_{left}}^2 + \dot{\theta}_{w_{right}}^2 ) + \frac{I_{w_{zz}} \, l_w^2}{L^2} \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} )^2 + \\
-                  & \quad + \frac{J_m}{2} \, \Bigl( ( \dot{\theta}_{w_{left}} - \dot{\theta}_b )^2 + ( \dot{\theta}_{w_{right}} - \dot{\theta}_b )^2 \Bigr)
+              \mathrm{E_K} &\mathrm{{} = \frac{m_b}{2} \, \Bigl( \frac{l_w^2}{4} \, ( \dot{\theta}_{w_{left}} + \dot{\theta}_{w_{right}} )^2 + l_b^2 \, \bigl( \dot{\theta}_b^2 + \frac{l_w^2}{L^2} \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} )^2 \, \sin^2(\theta_b) \bigr) \Bigr)} \\
+                  & \mathrm{\quad + \frac{m_b \, l_b \, l_w}{2} \, ( \dot{\theta}_{w_{left}}  + \dot{\theta}_{w_{right}} ) \, \dot{\theta}_b \, \cos(\theta_b)  + \frac{I_{b_{yy}}}{2} \, \dot{\theta}_b^2} \\
+                  & \mathrm{\quad + \frac{l_w^2}{2 \, L^2} \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} )^2 \, \bigl( I_{b_{xx}} \, \sin^2(\theta_b) + I_{b_{zz}} \, \cos^2(\theta_b) \bigr) + \frac{m_w \, l_w^2}{2} \, ( \dot{\theta}_{w_{left}}^2 + \dot{\theta}_{w_{right}}^2 )} \\
+                  & \mathrm{\quad + \frac{I_{w_{xx}}}{2} \, ( \dot{\theta}_{w_{left}}^2 + \dot{\theta}_{w_{right}}^2 ) + \frac{I_{w_{zz}} \, l_w^2}{L^2} \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} )^2} \\
+                  & \mathrm{\quad + \frac{J_m}{2} \, \Bigl( ( \dot{\theta}_{w_{left}} - \dot{\theta}_b )^2 + ( \dot{\theta}_{w_{right}} - \dot{\theta}_b )^2 \Bigr)}
             \end{aligned}
           }
           \tag{\theequation}
         \label{eq:kinetic_energy}
       \]
+
     \subsubsection{Potential Energy}
+
+      The body is the only part whose height changes. With \eqref{eq:potential_energy} and the heights $\mathrm{z_b}$ and $\mathrm{z_w}$, the potential energies of the body and the wheels are
+      \begin{equation}
+        \mathrm{
+          E_P^{body} = m_b \, g \, ( l_b \, \cos(\theta_b) + l_w ), \qquad
+          E_P^{wheels} = 2 \, m_w \, g \, l_w ,
+        }
+        \label{eq:potential_parts}
+      \end{equation}
+      and the total potential energy is
+      \begin{equation}
+        \mathrm{
+          E_P = m_b \, g \, ( l_b \, \cos(\theta_b) + l_w ) + 2 \, m_w \, g \, l_w .
+        }
+        \label{eq:potential_total}
+      \end{equation}
+
     \subsubsection{Lagrangian}
 
-      \[
-        \mathrm{
-          E_P = m_b \, g \, ( l_b \, cos(\theta_b) + l_w ) + 2 \, m_w \, g \, l_w
-        }
-      \]
+      The Lagrangian $\mathcal{L}$ is the difference between the kinetic energy \eqref{eq:kinetic_energy} and the potential energy \eqref{eq:potential_total}, as defined in \eqref{eq:lagrangian}. The wheel angles themselves do not appear in it, only their rates. The robot therefore behaves in the same way wherever it stands and whichever way it faces.
 
-
-\subsection{Derivation of the Equations of Motion}
+  \subsection{Derivation of the Equations of Motion}
     \subsubsection{Generalized Forces}
+
+    The motors are mounted in the body. Each motor drives its wheel with the torque $\mathrm{T_m}$ and acts on the body with the same torque in the opposite direction, so the generalized forces are
+    \begin{equation}
+      \mathrm{
+        Q_{\theta_{w_{left}}} = T_{m_{left}}, \qquad
+        Q_{\theta_{w_{right}}} = T_{m_{right}}, \qquad
+        Q_{\theta_b} = - T_{m_{left}} - T_{m_{right}} .
+      }
+      \label{eq:generalized_forces}
+    \end{equation}
+    The friction between the wheels and the body is assumed to be viscous, that is, proportional to the speed of the wheels relative to the body. It is described by the Rayleigh dissipation function
+    \begin{equation}
+      \mathrm{
+        \mathcal{F} = \frac{b_f}{2} \, \Bigl( ( \dot{\theta}_{w_{left}} - \dot{\theta}_b )^2 + ( \dot{\theta}_{w_{right}} - \dot{\theta}_b )^2 \Bigr) .
+      }
+      \label{eq:rayleigh}
+    \end{equation}
+
     \subsubsection{Euler--Lagrange Equations}
+
+    The Euler--Lagrange equation \eqref{eq:euler_lagrange} is applied once for each generalized coordinate in \eqref{eq:method-q}, with the Lagrangian, the generalized forces \eqref{eq:generalized_forces} and the dissipation function \eqref{eq:rayleigh}. This gives three coupled second-order differential equations.
+
     \subsubsection{Nonlinear Equations of Motion}
 
-\subsection{Motor Modelling}
+    To shorten the equations, the terms that belong to the rotation about the vertical axis are collected in
+    \begin{equation}
+      \mathrm{
+        J_{\varphi}(\theta_b) = ( m_b \, l_b^2 + I_{b_{xx}} ) \, \sin^2(\theta_b) + I_{b_{zz}} \, \cos^2(\theta_b) + 2 \, I_{w_{zz}} ,
+      }
+      \label{eq:yaw_inertia}
+    \end{equation}
+    with the derivative
+    \begin{equation}
+      \mathrm{
+        J_{\varphi}'(\theta_b) = \frac{d J_{\varphi}}{d \theta_b} = 2 \, ( m_b \, l_b^2 + I_{b_{xx}} - I_{b_{zz}} ) \, \sin(\theta_b) \, \cos(\theta_b) .
+      }
+      \label{eq:yaw_inertia_derivative}
+    \end{equation}
+    The equation for the left wheel is then
+    \begin{equation}
+      \mathrm{
+        \begin{aligned}
+          & \mathrm{\frac{m_b \, l_w^2}{4} \, ( \ddot{\theta}_{w_{left}} + \ddot{\theta}_{w_{right}} ) + ( m_w \, l_w^2 + I_{w_{xx}} ) \, \ddot{\theta}_{w_{left}} + J_m \, ( \ddot{\theta}_{w_{left}} - \ddot{\theta}_b )} \\
+          & \mathrm{\quad + \frac{m_b \, l_b \, l_w}{2} \, \bigl( \ddot{\theta}_b \, \cos(\theta_b) - \dot{\theta}_b^2 \, \sin(\theta_b) \bigr)} \\
+          & \mathrm{\quad - \frac{l_w^2}{L^2} \, \bigl( J_{\varphi} \, ( \ddot{\theta}_{w_{right}} - \ddot{\theta}_{w_{left}} ) + J_{\varphi}' \, \dot{\theta}_b \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} ) \bigr)
+            = T_{m_{left}} - b_f \, ( \dot{\theta}_{w_{left}} - \dot{\theta}_b ) ,}
+        \end{aligned}
+      }
+      \label{eq:eom_left}
+    \end{equation}
+    the equation for the right wheel is
+    \begin{equation}
+      \mathrm{
+        \begin{aligned}
+          & \mathrm{\frac{m_b \, l_w^2}{4} \, ( \ddot{\theta}_{w_{left}} + \ddot{\theta}_{w_{right}} ) + ( m_w \, l_w^2 + I_{w_{xx}} ) \, \ddot{\theta}_{w_{right}} + J_m \, ( \ddot{\theta}_{w_{right}} - \ddot{\theta}_b )} \\
+          & \mathrm{\quad + \frac{m_b \, l_b \, l_w}{2} \, \bigl( \ddot{\theta}_b \, \cos(\theta_b) - \dot{\theta}_b^2 \, \sin(\theta_b) \bigr)} \\
+          & \mathrm{\quad + \frac{l_w^2}{L^2} \, \bigl( J_{\varphi} \, ( \ddot{\theta}_{w_{right}} - \ddot{\theta}_{w_{left}} ) + J_{\varphi}' \, \dot{\theta}_b \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} ) \bigr)
+            = T_{m_{right}} - b_f \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_b ) ,}
+        \end{aligned}
+      }
+      \label{eq:eom_right}
+    \end{equation}
+    and the equation for the body is
+    \begin{equation}
+      \mathrm{
+        \begin{aligned}
+          & \mathrm{( m_b \, l_b^2 + I_{b_{yy}} ) \, \ddot{\theta}_b + \frac{m_b \, l_b \, l_w}{2} \, ( \ddot{\theta}_{w_{left}} + \ddot{\theta}_{w_{right}} ) \, \cos(\theta_b) + J_m \, ( 2 \, \ddot{\theta}_b - \ddot{\theta}_{w_{left}} - \ddot{\theta}_{w_{right}} )} \\
+          & \mathrm{\quad - \frac{l_w^2}{2 \, L^2} \, J_{\varphi}' \, ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} )^2 - m_b \, g \, l_b \, \sin(\theta_b)} \\
+          & \mathrm{\quad = - T_{m_{left}} - T_{m_{right}} + b_f \, ( \dot{\theta}_{w_{left}} + \dot{\theta}_{w_{right}} - 2 \, \dot{\theta}_b ) .}
+        \end{aligned}
+      }
+      \label{eq:eom_body}
+    \end{equation}
+    In \eqref{eq:eom_body}, the term with $\mathrm{J_{\varphi}'}$ is the centrifugal effect of turning, which increases the tilt of a leaning robot, and the term with $\mathrm{g}$ is the gravity that makes the upright position unstable.
 
-\subsection{State-Space Modelling}
+  \subsection{Motor Modelling}\label{sec:method-motor}
+
+  The motors are DC motors with gearboxes, controlled by the voltage $\mathrm{V}$ applied to them. A motor that turns generates a back-EMF that opposes the applied voltage. The inductance of the winding is neglected, so the current is
+  \begin{equation}
+    \mathrm{
+      i = \frac{V - K_e \, ( \dot{\theta}_w - \dot{\theta}_b )}{R_m} ,
+    }
+    \label{eq:motor_current}
+  \end{equation}
+  where the speed is that of the wheel relative to the body, in which the motor is mounted. The torque is proportional to the current, and the gearbox passes on only the fraction $\eta$ of it:
+  \begin{equation}
+    \mathrm{
+      T_m = \eta \, K_t \, i = \frac{\eta \, K_t}{R_m} \, V - \frac{\eta \, K_e \, K_t}{R_m} \, ( \dot{\theta}_w - \dot{\theta}_b ) .
+    }
+    \label{eq:motor_torque}
+  \end{equation}
+  The back-EMF thus acts in the same way as viscous friction. The two are therefore collected in one damping constant, and the torque per volt in another:
+  \begin{equation}
+    \mathrm{
+      c_m = \frac{\eta \, K_e \, K_t}{R_m} + b_f , \qquad
+      k_m = \frac{\eta \, K_t}{R_m} .
+    }
+    \label{eq:motor_constants}
+  \end{equation}
+  With the values in \cref{tab:model-parameters}, $\mathrm{c_m = 3.92 \cdot 10^{-3}}$\,N\,m\,s/rad and $\mathrm{k_m = 1.53 \cdot 10^{-2}}$\,N\,m/V.
+  The dry friction, which keeps the wheels from turning at low voltages, is not part of the model. It is compensated separately in the firmware (\cref{sec:fw-control-loop}).
+
+  \subsection{State-Space Modelling}
     \subsubsection{Choice of State Variables}
+
+    The equations of motion are of second order, so the state contains the three generalized coordinates and their rates, and the inputs are the two motor voltages:
+    \begin{equation}
+      \mathrm{
+        \underline{x} =
+          \begin{bmatrix}
+            \mathrm{\theta_{w_{left}}} & \mathrm{\theta_{w_{right}}} & \mathrm{\theta_b} & \mathrm{\dot{\theta}_{w_{left}}} & \mathrm{\dot{\theta}_{w_{right}}} & \mathrm{\dot{\theta}_b}
+          \end{bmatrix}^T ,
+        \qquad
+        \underline{u} =
+          \begin{bmatrix}
+            \mathrm{V_{left}} & \mathrm{V_{right}}
+          \end{bmatrix}^T .
+      }
+      \label{eq:method-state}
+    \end{equation}
+    The wheel angles and their rates cannot be measured on this robot, since it has no wheel encoders. They are estimated by the Kalman filter described in \cref{sec:bg-estimation}.
+
     \subsubsection{Linearization}
+
+    The equations are linearised about the upright position at rest, where $\mathrm{\theta_b = 0}$ and all rates are zero. For small angles, $\mathrm{\sin(\theta_b) \approx \theta_b}$ and $\mathrm{\cos(\theta_b) \approx 1}$, and products of small quantities are neglected. All terms with $\mathrm{J_{\varphi}'}$ and the term with $\mathrm{\dot{\theta}_b^2}$ then disappear. After inserting \eqref{eq:motor_torque}, the equations can be written as
+    % model.rs: M, C = cm S (here D), K (here G, K is the feedback gain in this report) and Bm.
+    \begin{equation}
+      \mathrm{
+        \underline{\underline{M}} \, \ddot{\underline{q}} + \underline{\underline{D}} \, \dot{\underline{q}} + \underline{\underline{G}} \, \underline{q} = \underline{\underline{B}}_m \, \underline{u} ,
+      }
+      \label{eq:linear_eom}
+    \end{equation}
+    with the mass matrix
+    \begin{equation}
+      \mathrm{
+        \underline{\underline{M}} =
+          \begin{bmatrix}
+            \mathrm{\alpha + \beta + \gamma} & \mathrm{\alpha - \beta} & \mathrm{\delta} \\
+            \mathrm{\alpha - \beta} & \mathrm{\alpha + \beta + \gamma} & \mathrm{\delta} \\
+            \mathrm{\delta} & \mathrm{\delta} & \mathrm{m_b \, l_b^2 + I_{b_{yy}}}
+          \end{bmatrix}
+        + J_m \, \underline{\underline{S}} ,
+        \qquad
+        \underline{\underline{S}} =
+          \begin{bmatrix}
+            1 & 0 & -1 \\
+            0 & 1 & -1 \\
+            -1 & -1 & 2
+          \end{bmatrix} ,
+      }
+      \label{eq:mass_matrix}
+    \end{equation}
+    where
+    \begin{equation}
+      \mathrm{
+        \alpha = \frac{m_b \, l_w^2}{4} , \qquad
+        \beta = \frac{l_w^2}{L^2} \, ( I_{b_{zz}} + 2 \, I_{w_{zz}} ) , \qquad
+        \gamma = m_w \, l_w^2 + I_{w_{xx}} , \qquad
+        \delta = \frac{m_b \, l_b \, l_w}{2} .
+      }
+      \label{eq:mass_terms}
+    \end{equation}
+    The matrix $\mathrm{\underline{\underline{S}}}$ appears wherever something acts between a wheel and the body, which is the case for the rotors, the back-EMF and the friction. The other matrices are
+    \begin{equation}
+      \mathrm{
+        \underline{\underline{D}} = c_m \, \underline{\underline{S}} , \qquad
+        \underline{\underline{G}} =
+          \begin{bmatrix}
+            0 & 0 & 0 \\
+            0 & 0 & 0 \\
+            0 & 0 & \mathrm{- m_b \, g \, l_b}
+          \end{bmatrix} , \qquad
+        \underline{\underline{B}}_m = k_m
+          \begin{bmatrix}
+            1 & 0 \\
+            0 & 1 \\
+            -1 & -1
+          \end{bmatrix} .
+      }
+      \label{eq:linear_matrices}
+    \end{equation}
+
     \subsubsection{State-Space Matrices}
 
-\subsection{Controller Design}
+    Solving \eqref{eq:linear_eom} for $\mathrm{\ddot{\underline{q}}}$ gives the matrices of the state-space model \eqref{eq:bg-ss},
+    \begin{equation}
+      \mathrm{
+        \underline{\underline{A}} =
+          \begin{bmatrix}
+            \mathrm{\underline{\underline{0}}} & \mathrm{\underline{\underline{I}}} \\[4pt]
+            \mathrm{- \underline{\underline{M}}^{-1} \underline{\underline{G}}} & \mathrm{- \underline{\underline{M}}^{-1} \underline{\underline{D}}}
+          \end{bmatrix} , \qquad
+        \underline{\underline{B}} =
+          \begin{bmatrix}
+            \mathrm{\underline{\underline{0}}} \\[4pt]
+            \mathrm{\underline{\underline{M}}^{-1} \underline{\underline{B}}_m}
+          \end{bmatrix} .
+      }
+      \label{eq:method-ab}
+    \end{equation}
+    With the values in \cref{tab:model-parameters}, they are, in SI units,
+    \begin{equation}
+      \mathrm{
+        \underline{\underline{A}} =
+          \begin{bmatrix}
+            0 & 0 & 0 & 1 & 0 & 0 \\
+            0 & 0 & 0 & 0 & 1 & 0 \\
+            0 & 0 & 0 & 0 & 0 & 1 \\
+            0 & 0 & -154 & -33.1 & -0.39 & 33.5 \\
+            0 & 0 & -154 & -0.39 & -33.1 & 33.5 \\
+            0 & 0 & 121 & 4.52 & 4.52 & -9.03
+          \end{bmatrix} , \qquad
+        \underline{\underline{B}} =
+          \begin{bmatrix}
+            0 & 0 \\
+            0 & 0 \\
+            0 & 0 \\
+            129 & 1.51 \\
+            1.51 & 129 \\
+            -17.6 & -17.6
+          \end{bmatrix} .
+      }
+      \label{eq:method-ab-values}
+    \end{equation}
+    % Model::new with config::ROBOT. Eigenvalues of A: 0, 0, 8.50, -7.12, -32.7, -43.9.
+    One eigenvalue of $\mathrm{\underline{\underline{A}}}$ is positive, 8.5\,s\textsuperscript{$-1$}, which confirms that the upright position is unstable: without control, a small tilt grows by a factor $\mathrm{e}$ in about 0.12\,s. Two eigenvalues are zero, since the robot can stand anywhere and face any direction, and the other three are negative.
+
+    The control loop runs at 200\,Hz, so the model is discretised with the sample period $\mathrm{T_s = 5}$\,ms. With the voltages held constant between samples, the matrices in \eqref{eq:bg-ss-discrete} are given exactly by
+    \begin{equation}
+      \mathrm{
+        \begin{bmatrix}
+          \mathrm{\underline{\underline{A}}_d} & \mathrm{\underline{\underline{B}}_d} \\[4pt]
+          \mathrm{\underline{\underline{0}}} & \mathrm{\underline{\underline{I}}}
+        \end{bmatrix}
+        = \exp \left(
+        \begin{bmatrix}
+          \mathrm{\underline{\underline{A}}} & \mathrm{\underline{\underline{B}}} \\[4pt]
+          \mathrm{\underline{\underline{0}}} & \mathrm{\underline{\underline{0}}}
+        \end{bmatrix} T_s \right) .
+      }
+      \label{eq:method-zoh}
+    \end{equation}
+
+  \subsection{Controller Design}\label{sec:method-controller}
     \subsubsection{LQR Design}
-    \subsubsection{Selection of Weighting Matrices}
+
+    The balance controller is the discrete-time LQR described in \cref{sec:bg-lqr}. It is designed directly for the discretised model, since a controller designed in continuous time does not take the sampling into account. The gain $\mathrm{\underline{\underline{K}}}$ is found from \eqref{eq:bg-lqr-gain} and \eqref{eq:bg-dare}, and the voltages follow from the control law \eqref{eq:bg-control-law}, where the Kalman filter supplies the state.
+
+    The feed-forward voltage in the control law is the voltage at which a wheel that turns at the reference speed $\mathrm{\dot{\theta}_{ref}}$ gives no net torque, with the body upright and still. With \eqref{eq:motor_constants},
+    \begin{equation}
+      \mathrm{
+        u_{ff} = \frac{c_m}{k_m} \, \dot{\theta}_{ref} .
+      }
+      \label{eq:method-feedforward}
+    \end{equation}
+    % Model::volts_per_wheel_rate.
+
+    \subsubsection{Selection of Weighting Matrices}\label{sec:method-weights}
+
+    The weights are chosen with Bryson's rule \eqref{eq:bg-bryson}. To make them easier to choose, they are not given per state but as five limits: the largest acceptable position error $\mathrm{p_{max}}$, pitch angle $\mathrm{\theta_{max}}$, speed error $\mathrm{v_{max}}$, pitch rate $\mathrm{\dot{\theta}_{max}}$ and motor voltage $\mathrm{V_{max}}$. The limits for position and speed are converted to wheel angles and wheel rates with the wheel radius, and are the same for both wheels:
+    % Tuning::weights in lqr.rs.
+    \begin{equation}
+      \mathrm{
+        \underline{\underline{Q}} = diag \left(
+          \frac{l_w^2}{p_{max}^2} , \,
+          \frac{l_w^2}{p_{max}^2} , \,
+          \frac{1}{\theta_{max}^2} , \,
+          \frac{l_w^2}{v_{max}^2} , \,
+          \frac{l_w^2}{v_{max}^2} , \,
+          \frac{1}{\dot{\theta}_{max}^2}
+        \right) , \qquad
+        \underline{\underline{R}} = \frac{1}{V_{max}^2} \, \underline{\underline{I}} .
+      }
+      \label{eq:method-weights}
+    \end{equation}
+    The limits only set the weights. The controller does not enforce them, so the robot can exceed them.
+
+    \Cref{tab:lqr-limits} shows the default limits of the firmware and the limits that were used in the tests in \cref{sec:results}. The limits in the tests weight the pitch and the pitch rate more heavily and the position less. The speed limit of 5\,m/s is far above the 0.3\,m/s that the robot can be told to drive at, so the speed error has almost no weight of its own.
+
+    % Defaults: lqr::Tuning::DEFAULT. Tests: the server's saved settings (segway_settings.json),
+    % which agree with the gains fitted to the logged runs 020-052.
+    \begin{table}[htbp]
+      \centering
+      \caption{Limits used to calculate the LQR weights.}
+      \label{tab:lqr-limits}
+      \begin{tabular}{@{}llcc@{}}
+        \toprule
+        Symbol & Limit & Default & Used in the tests \\
+        \midrule
+        $\mathrm{p_{max}}$            & Position error & 0.3\,m                & 0.5\,m \\
+        $\mathrm{\theta_{max}}$       & Pitch angle    & 20\textdegree         & 6\textdegree \\
+        $\mathrm{v_{max}}$            & Speed error    & 0.5\,m/s              & 5\,m/s \\
+        $\mathrm{\dot{\theta}_{max}}$ & Pitch rate     & 150\,\textdegree/s    & 40\,\textdegree/s \\
+        $\mathrm{V_{max}}$            & Motor voltage  & 9\,V                  & 9\,V \\
+        \bottomrule
+      \end{tabular}
+    \end{table}
+
+    The limits used in the tests give the gain
+    \begin{equation}
+      \mathrm{
+        \underline{\underline{K}} =
+          \begin{bmatrix}
+            0.098 & -0.311 & -47.8 & -0.264 & -0.279 & -5.85 \\
+            -0.311 & 0.098 & -47.8 & -0.279 & -0.264 & -5.85
+          \end{bmatrix} ,
+      }
+      \label{eq:method-gain}
+    \end{equation}
+    in volts per radian for the first three columns and volts per radian per second for the last three. Since $\mathrm{\underline{u} = -\underline{\underline{K}}\,\underline{x}}$, a forward lean gives a positive voltage to both motors, about 0.8\,V for each degree, and the robot drives in under its centre of mass. The rows are mirror images of each other because the two sides of the robot are identical in the model.
+    % lqr::design with the limits above. Spectral radius of Ad - Bd K: 0.9942.
+    With this gain, all eigenvalues of $\mathrm{\underline{\underline{A}}_d - \underline{\underline{B}}_d\,\underline{\underline{K}}}$ lie inside the unit circle, so the closed loop \eqref{eq:bg-closed-loop} is stable in the model. The largest has the absolute value 0.994, which corresponds to a time constant of about 0.9\,s.
