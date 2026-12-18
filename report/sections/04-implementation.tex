@@ -1,5 +1,30 @@
 \section{Implementation}\label{sec:implementation}
 
+This section describes the robot as it was built: the body, the electronics,
+the firmware, the server and the hand controller. The finished robot is shown in
+\cref{fig:robot-photo}.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{PXL_20261216_154600208.jpg}
+    \caption{The side with the electronics. The distance sensor sits at the top,
+    the buzzer below it and the IMU near the bottom.}
+    \label{fig:robot-photo-electronics}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{PXL_20261216_154613465.jpg}
+    \caption{The opposite side. The power bank is held in the open frame, with
+    the battery holder below it, just above the wheels.}
+    \label{fig:robot-photo-battery}
+  \end{subfigure}
+  \caption{The finished robot, with the LED strip wrapped around the body.}
+  \label{fig:robot-photo}
+\end{figure}
+
 \subsection{Mechanical design}\label{sec:mechanical-design}
 The robot is designed to be compact and lightweight, so that it is easy to transport and manoeuvre.
 The design of the body is mainly constrained by the powerbank and the battery pack, which are by far the heaviest and bulkiest components (\cref{tab:component-dimensions}).
@@ -8,7 +33,7 @@ On the finished robot, the centre of mass was measured to be 59.4\,mm above the 
 
 \begin{table}[htbp]
   \centering
-  \caption{Outer dimensions of the components housed in the body.}
+  \caption{Outer dimensions of the components mounted on the body.}
   \label{tab:component-dimensions}
   \begin{tabular}{@{}lllc@{}}
     \toprule
@@ -20,7 +45,9 @@ On the finished robot, the centre of mass was measured to be 59.4\,mm above the 
     Motor driver     & Olimex BB-TB6612FNG              & $34 \times 34$                  & \cite{electrokit-tb6612} \\
     USB-C PD trigger & Adafruit HUSB238 breakout        & $24.5 \times 20.2 \times 4.9$   & \cite{adafruit-husb238} \\
     IMU              & Adafruit MPU-6050 breakout       & $26.0 \times 17.8 \times 4.6$   & \cite{adafruit-mpu6050} \\
-    Distance sensor  & Adafruit VL53L4CX ToF breakout    & $25.5 \times 17.5 \times 4.6$   & \cite{electrokit-vl53l1x} \\
+    Distance sensor  & Adafruit VL53L4CX ToF breakout    & $25.5 \times 17.5 \times 4.6$   & \cite{electrokit-vl53l4cx} \\
+    LED strip        & Waveshare RGB-27-5V-160D-5M      & width 2.7, 160 LEDs/m           & \cite{waveshare-rgb-strip} \\
+    Buzzer           & S\&S SFN-1407PA7.6 piezo         & $\varnothing 14 \times 7$       & \cite{electrokit-piezo} \\
     Gear motor       & Joy-IT COM-MOTOR03               & $33.9 \times 9.9 \times 11.9$   & \cite{joyit-commotor03} \\
     Wheel            & included with COM-MOTOR03        & $\varnothing 45.65 \times 17.5$ & measured \\
     \bottomrule
@@ -321,7 +348,7 @@ With a 10\,\% margin, only walls within about 1\,m can be used.
 
 \subsubsection{State estimation and balance control}\label{sec:fw-balance}
 
-The balance controller is the LQR described in \cref{sec:bg-lqr}, acting on the state estimated by the Kalman filter in \cref{sec:bg-estimation}.
+The balance controller is the LQR described in \cref{sec:bg-lqr}, acting on the state estimated by the Kalman filter in \cref{sec:method-kalman}.
 The model is discretised at the 200\,Hz rate of the loop.
 
 \paragraph{Gain design.}
@@ -335,7 +362,7 @@ This is done on core~0, since it takes too long for a control cycle, and the new
 An early version of the filter used the raw accelerometer signal, after subtracting the acceleration that the model predicted from the motor voltage.
 The real motors were weaker than the model assumed, so the filter read the missing acceleration as a tilt, and the robot fell over.
 The filter now uses the pitch angle from the complementary filter, with a time constant of 0.5\,s, which does not depend on the motor model.
-The uncertainty of the motors is described by the process noise, as an error in the voltage of each wheel with a standard deviation of $2\,\mathrm{V} + 3\,|\mathrm{V_i}|$, where $\mathrm{V_i}$ is the voltage applied to that wheel.
+The uncertainty of the motors is instead described by the process noise \eqref{eq:kf-motor-noise}.
 
 A distance measurement is about 25\,ms old when it is used, so it is compared with where the robot was when the measurement was made.
 It is ignored if it differs from the prediction by more than three standard deviations.

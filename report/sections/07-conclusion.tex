@@ -1,1 +1,93 @@
 \section{Conclusion}\label{sec:conclusion}
+
+The aim of the project was to build a two-wheeled self-balancing robot from
+low-cost, off-the-shelf parts, without wheel encoders, that could be driven
+over WiFi and that combined several sensors and outputs in one system. The
+finished robot does this. A model derived with Lagrangian mechanics was used
+both to design an LQR and inside a Kalman filter that estimates the motion of
+the wheels from the IMU and the motor voltages. With this filter in place of
+encoders, the robot kept its balance in all 33 test runs, and it could be
+driven from a web page and from a handheld touch-screen controller. The only
+part of the original plan that was not built was the rotating lidar.
+
+\subsection{Software in place of sensors}\label{sec:conclusion-frugal}
+
+The results show both what the frugal approach can do and where it stops. For
+balancing, the software sensor is enough: the robot stays upright with only an
+inertial sensor, and the drives of 0.4\,m at 0.1\,m/s ended within a few
+centimetres of the target (\cref{sec:results-drive}). The estimate is,
+however, only as good as the model behind it, and it fails where the model is
+weakest, in the motors, whose parameters were estimated rather than measured.
+Without the distance sensor, the estimated and the real position moved 45\,mm
+apart in one minute of standing still, and in the fast drives the estimated
+speed was wrong while the robot braked, so it went too far
+(\cref{sec:discussion-drive}). The distance sensor corrects the position, but
+only while a wall is within about 1\,m behind the robot and the robot does not
+turn. In the turns it did more harm than good (\cref{sec:discussion-turn}).
+
+There is therefore a place for this kind of frugal design, but a limited one.
+Where the task tolerates errors of a few centimetres and the robot does not
+need to know where it is for long, as in a teaching platform or a demonstrator
+of balance control, software can replace the wheel encoders. Where the robot
+has to drive fast, stop at a given point or keep track of its position over
+time, it cannot, at least not with a motor model whose parameters are
+estimates. Leaving out hardware also does not make the cost disappear, but
+moves it from components to design work: the model, the seven-state filter,
+the delay compensation and the many test runs that were needed to make them
+work. Frugal engineering in this sense pays off when a design is made once and
+built many times, or when, as here, the point is to learn how far software can
+go.
+
+\subsection{Future work}\label{sec:conclusion-future}
+
+Two simple changes from the discussion should be tried first: ignoring the
+distance sensor while the robot turns, and mounting the IMU rigidly
+(\cref{sec:discussion-turn}). Beyond these, the two pieces of hardware that the
+project did without, a scanning distance sensor and wheel encoders, would each
+open new possibilities.
+
+\paragraph{A two-dimensional lidar.}
+The rotating lidar that was dropped would address the main weakness of the
+distance sensor. With the sensor on a rotating head and the angle of each
+reading known, the robot would measure the distance to walls in several
+directions instead of one. The filter would then know which surface each
+reading comes from, so a turn would no longer be mistaken for a movement, and
+the position could be corrected whichever way the robot faced, not only with a
+wall behind it. Walls in two directions would fix the position in the plane
+rather than along a line, and the angle at which a wall is seen would correct
+the heading, which is now only known from the gyroscope and drifted by 4 and
+12\textdegree{} in a minute of standing still. The same scans would let the
+robot see obstacles around it and stop before it hits them, which it did not
+do in two of the test runs (\cref{sec:results-setup}), and to follow a wall
+or drive through a doorway on its own. With the present
+sensor, a scan would be coarse, with about 20 directions per turn, at least
+0.4\,s per turn and a range of about 1\,m before the floor comes into view
+(\cref{sec:discussion-lidar}). It would give a picture of nearby obstacles
+rather than a map of a room. A sensor with a narrower beam and a longer range
+would make it possible to build a map and to locate the robot in it, a natural
+next step for a robot that can already balance and drive.
+
+\paragraph{Wheel encoders.}
+Encoders would remove the weakest link in the estimator. The wheel angles would
+be measured instead of inferred from the motor model, so the position and the
+speed would no longer depend on the estimated motor parameters. The speed error
+while braking, which made the fast drives go too far, would disappear, and so
+would most of the drift when standing still. A wheel that sticks in a slow turn
+would also be seen. Encoders would improve the model as well: by measuring the
+wheel speed against the applied voltage, the resistance, gearbox efficiency,
+friction and rotor inertia of the motors could be identified, which would
+benefit the LQR as well as the filter. They would also give what the tests in
+this project lacked, an independent measurement of how far the wheels turned.
+The robot could then be run with the encoders both used and ignored by the
+filter, which would show directly how much is lost by leaving them out.
+
+\paragraph{Both together.}
+The two sensors complement each other. Encoders give an accurate position over
+short times but drift when the wheels slip, while a lidar measures the position
+relative to the surroundings but only a few times per second and only near
+walls. In the same Kalman filter, the encoders would carry the estimate between
+the scans, and the scans would remove the drift of the encoders. This would
+turn the balancing robot into a small mobile robot that can find its way in a
+room. The model and the filter developed in this project would remain at the
+core of such a system; the new sensors would only improve the measurements that
+it works with.

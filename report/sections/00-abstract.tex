@@ -1,16 +1,23 @@
-% Abstract skeleton: replace each placeholder with one to three sentences.
-% Target length 150-250 words in one paragraph, without citations or references.
 \begin{abstract}
 \noindent
-\textbf{[Background: why low-cost robots matter, and how software can stand in
-for hardware.]}
-\textbf{[Aim: a two-wheeled self-balancing robot without wheel encoders, driven
-over WiFi.]}
-\textbf{[Method: the Lagrangian model, the LQR, the Kalman filter and the
-dual-core firmware in Rust.]}
-\textbf{[Results: the most important figures, for example 60\,s of balancing,
-the accuracy when driving, no falls in 33 test runs, and the effect of the
-distance sensor on the turns.]}
-\textbf{[Conclusion: what the project shows. Write this once
-\cref{sec:conclusion} is finished.]}
+Precise sensors make robots expensive, but an inexpensive microcontroller can
+now run a model of the robot it controls and let software stand in for sensors
+that the robot does not have. This project applies that idea to a two-wheeled
+self-balancing robot, built from low-cost, off-the-shelf parts without wheel
+encoders, that can be driven over WiFi from a web page or a handheld
+touch-screen controller. The equations of motion were derived with Lagrangian
+mechanics, linearised about the upright position and used to design a
+linear-quadratic regulator. A Kalman filter on the same model estimates the
+motion of the wheels from an inertial sensor, the motor voltages and a
+time-of-flight sensor that measures the distance to a wall. The firmware,
+written in Rust for a dual-core ESP32-S3, runs the 200\,Hz control loop on one
+core and the networking on the other. The robot kept its balance in all 33
+test runs. Standing still for 60\,s, it drifted 3\,mm with the distance sensor
+and 33\,mm without it. At 0.1\,m/s, the measured end positions were within
+3.3\,cm of the target, while at 0.3\,m/s the robot overshot, and without the
+distance sensor it ended up to 16\,cm from the target. In turns, the distance
+sensor did harm: as its beam swept the room, the filter took the changing
+distance for movement. The results show that software can replace wheel
+encoders for balancing and short, slow moves, but not where the robot must
+drive fast or keep track of its position over time.
 \end{abstract}

@@ -3,7 +3,8 @@
 This section derives the mathematical model of the robot and the balance
 controller designed from it. The nonlinear equations of motion are derived with
 Lagrangian mechanics, linearised about the upright position, and used to design
-a linear-quadratic regulator (LQR). Last, the section describes how the body of
+a linear-quadratic regulator (LQR) and a Kalman filter that estimates the state
+without wheel encoders. Last, the section describes how the body of
 the robot was designed and manufactured.
 % Derivation: segway.tex on the segway-math branch. Parameters, matrices and weights as in
 % SegwayCode/src/config.rs, control/model.rs and control/lqr.rs.
@@ -349,7 +350,7 @@ the robot was designed and manufactured.
       }
       \label{eq:method-state}
     \end{equation}
-    The wheel angles and their rates cannot be measured on this robot, since it has no wheel encoders. They are estimated by the Kalman filter described in \cref{sec:bg-estimation}.
+    The wheel angles and their rates cannot be measured on this robot, since it has no wheel encoders. They are estimated by the Kalman filter described in \cref{sec:method-kalman}.
 
     \subsubsection{Linearization}
 
@@ -541,6 +542,270 @@ the robot was designed and manufactured.
     in volts per radian for the first three columns and volts per radian per second for the last three. Since $\mathrm{\underline{u} = -\underline{\underline{K}}\,\underline{x}}$, a forward lean gives a positive voltage to both motors, about 0.8\,V for each degree, and the robot drives in under its centre of mass. The rows are mirror images of each other because the two sides of the robot are identical in the model.
     % lqr::design with the limits above. Spectral radius of Ad - Bd K: 0.9930, so tau = 5 ms / -ln(0.9930) = 0.71 s.
     With this gain, all eigenvalues of $\mathrm{\underline{\underline{A}}_d - \underline{\underline{B}}_d\,\underline{\underline{K}}}$ lie inside the unit circle, so the closed loop \eqref{eq:bg-closed-loop} is stable in the model. The largest has the absolute value 0.993, which corresponds to a time constant of about 0.7\,s.
+
+\subsection{State Estimation}\label{sec:method-kalman}
+% SegwayCode/src/control/kalman.rs (filter), controller.rs (order of the steps, delay),
+% config.rs (KF_NOISE, COMP_FILTER_TAU_S, sensor_delay), estimator.rs (complementary filter).
+
+The LQR needs all six states in \eqref{eq:method-state}, but the robot has no
+wheel encoders. The states are therefore estimated with a discrete-time Kalman
+filter (\cref{sec:bg-estimation}) built on the model in this section. The
+filter runs in the same 200\,Hz loop as the controller.
+
+  \subsubsection{Augmented Model}
+
+  The distance sensor measures the distance to a wall, which depends on where
+  the wall is. Its position $\mathrm{X_{wall}}$, measured from the starting
+  point along the beam of the sensor, is therefore added to the state as a
+  seventh element,
+  \begin{equation}
+    \mathrm{
+      \underline{x}_a =
+        \begin{bmatrix}
+          \mathrm{\theta_{w_{left}}} & \mathrm{\theta_{w_{right}}} & \mathrm{\theta_b} & \mathrm{\dot{\theta}_{w_{left}}} & \mathrm{\dot{\theta}_{w_{right}}} & \mathrm{\dot{\theta}_b} & \mathrm{X_{wall}}
+        \end{bmatrix}^T .
+    }
+    \label{eq:kf-state}
+  \end{equation}
+  The wall is assumed to stand still, so the augmented model is
+  \begin{equation}
+    \mathrm{
+      \underline{x}_{a,k+1} = \underline{\underline{A}}_a \, \underline{x}_{a,k} + \underline{\underline{B}}_a \, \underline{u}_k + \underline{w}_k ,
+      \qquad
+      \underline{\underline{A}}_a =
+        \begin{bmatrix}
+          \mathrm{\underline{\underline{A}}_d} & \mathrm{\underline{0}} \\
+          \mathrm{\underline{0}^T} & 1
+        \end{bmatrix} ,
+      \qquad
+      \underline{\underline{B}}_a =
+        \begin{bmatrix}
+          \mathrm{\underline{\underline{B}}_d} \\
+          \mathrm{\underline{0}^T}
+        \end{bmatrix} ,
+    }
+    \label{eq:kf-model}
+  \end{equation}
+  with $\mathrm{\underline{\underline{A}}_d}$ and
+  $\mathrm{\underline{\underline{B}}_d}$ from \eqref{eq:method-zoh} and the
+  process noise $\mathrm{\underline{w}_k}$ described below. The input
+  $\mathrm{\underline{u}_k}$ is the voltage that the controller asked for,
+  limited to the $\pm 9$\,V of the supply. The deadband compensation
+  \eqref{eq:fw-deadband} is not included, since it only cancels the dry
+  friction, which the model leaves out.
+
+  \subsubsection{Measurements}
+
+  The filter uses four measurements. Each depends linearly on the state:
+  \begin{equation}
+    \mathrm{
+      \underline{y}_k =
+        \begin{bmatrix}
+          \mathrm{\dot{\theta}_{b,gyro}} \\
+          \mathrm{\theta_{b,cf}} \\
+          \mathrm{\dot{\varphi}_{gyro}} \\
+          \mathrm{D}
+        \end{bmatrix}
+      = \underline{\underline{C}} \, \underline{x}_{a,k} + \underline{v}_k ,
+      \qquad
+      \underline{\underline{C}} =
+        \begin{bmatrix}
+          0 & 0 & 0 & 0 & 0 & 1 & 0 \\
+          0 & 0 & 1 & 0 & 0 & 0 & 0 \\
+          0 & 0 & 0 & \mathrm{-\frac{l_w}{L}} & \mathrm{\frac{l_w}{L}} & 0 & 0 \\
+          \mathrm{\frac{l_w}{2}} & \mathrm{\frac{l_w}{2}} & 0 & 0 & 0 & 0 & 1
+        \end{bmatrix} .
+    }
+    \label{eq:kf-measurements}
+  \end{equation}
+  The rows are, in order:
+  \begin{itemize}
+    \item the pitch rate $\mathrm{\dot{\theta}_{b,gyro}}$ measured by the
+          gyroscope, after the bias measured at start-up has been subtracted;
+    \item the pitch angle $\mathrm{\theta_{b,cf}}$ from the complementary
+          filter \eqref{eq:bg-complementary}, with
+          $\mathrm{\alpha = \tau_{cf} / (\tau_{cf} + T_s)}$ and the time
+          constant $\mathrm{\tau_{cf} = 0.5}$\,s;
+    \item the yaw rate $\mathrm{\dot{\varphi}_{gyro}}$ measured by the
+          gyroscope, which by \eqref{eq:no_slip} equals
+          $\mathrm{\frac{l_w}{L} ( \dot{\theta}_{w_{right}} - \dot{\theta}_{w_{left}} )}$; and
+    \item the horizontal distance $\mathrm{D}$ from the axle to the wall
+          behind the robot, calculated from the range of the distance sensor
+          with \eqref{eq:fw-wall-distance}. When the robot drives forwards,
+          the distance to the wall behind it grows by the distance travelled,
+          $\mathrm{\frac{l_w}{2} ( \theta_{w_{left}} + \theta_{w_{right}} )}$.
+  \end{itemize}
+  The pitch and the pitch rate are thus measured by the IMU alone and do not
+  depend on the motor model. The distance is only available when a valid
+  measurement has arrived (\cref{sec:fw-tof}); otherwise the last row is left
+  out.
+
+  \subsubsection{Noise Model}
+
+  The least certain part of the model is the motors, whose resistance,
+  gearbox efficiency, friction and rotor inertia were estimated rather than
+  measured (\cref{tab:model-parameters}). Every such error is a torque between
+  a wheel and the body, which acts on the state in the same direction as the
+  voltage of that motor, that is, along the corresponding column
+  $\mathrm{\underline{b}_i}$ of $\mathrm{\underline{\underline{B}}_a}$. The
+  motor error is therefore modelled as an extra voltage on each motor, with a
+  standard deviation that grows with the voltage applied,
+  \begin{equation}
+    \mathrm{
+      \sigma_{i,k} = \sigma_V + k_V \, | V_{i,k} | ,
+      \qquad
+      \sigma_V = 2\,\text{V} , \quad k_V = 3 ,
+    }
+    \label{eq:kf-motor-noise}
+  \end{equation}
+  since an error in a motor constant gives an error that is proportional to
+  the voltage. The covariance of the process noise is
+  \begin{equation}
+    \mathrm{
+      \underline{\underline{W}}_k = \underline{\underline{W}}_0
+        + \sum_{i \in \{left,\,right\}} \sigma_{i,k}^2 \, \underline{b}_i \, \underline{b}_i^T ,
+    }
+    \label{eq:kf-process-noise}
+  \end{equation}
+  \begin{equation}
+    \mathrm{
+      \underline{\underline{W}}_0 = diag \left(
+        \varepsilon , \, \varepsilon , \, \varepsilon , \,
+        q_w^2 T_s , \, q_w^2 T_s , \, q_b^2 T_s , \, q_{wall}^2 T_s
+      \right) ,
+    }
+    \label{eq:kf-process-noise-base}
+  \end{equation}
+  where $\mathrm{\underline{\underline{W}}_0}$ covers other unmodelled
+  accelerations, such as bumps in the floor. Here the wheel and pitch rates may
+  change by $\mathrm{q_w = q_b = 1}$\,rad/s per $\sqrt{\text{s}}$,
+  the wall may move by $\mathrm{q_{wall} = 1}$\,mm per $\sqrt{\text{s}}$, and the
+  small term $\mathrm{\varepsilon = 10^{-10}}$ on the angles keeps the
+  covariance positive definite.
+
+  Putting the motor errors in this direction has a useful consequence. If
+  \eqref{eq:eom_left}, \eqref{eq:eom_right} and \eqref{eq:eom_body} are added,
+  the motor torques, the friction and the rotor inertia all cancel, since they
+  act between a wheel and the body. The sum is a relation between the wheels
+  and the body that holds whatever the motors do. When the gyroscope sees the
+  body move differently from the prediction, the filter corrects the wheel
+  speeds in the proportion given by this relation, so the estimate follows
+  the real motors rather than the modelled ones.
+
+  The measurement noise is assumed to be uncorrelated, so its covariance is
+  diagonal,
+  \begin{equation}
+    \mathrm{
+      \underline{\underline{V}}_k = diag \left( \sigma_{gyro}^2 , \, \sigma_{cf}^2 , \, \sigma_{yaw}^2 , \, \sigma_{D,k}^2 \right) ,
+    }
+    \label{eq:kf-measurement-noise}
+  \end{equation}
+  with the standard deviations in \cref{tab:kf-noise}. For the distance, the
+  sensor reports its own uncertainty with each measurement, which is used with
+  a lower limit of 3\,mm. The noise levels were chosen in the simulations
+  described in \cref{sec:fw-balance}.
+
+  \begin{table}[htbp]
+    \centering
+    \caption{Standard deviations of the measurement noise in the Kalman filter.}
+    \label{tab:kf-noise}
+    \begin{tabular}{@{}lll@{}}
+      \toprule
+      Symbol & Measurement & Standard deviation \\
+      \midrule
+      $\mathrm{\sigma_{gyro}}$ & Pitch rate, gyroscope       & 0.02\,rad/s (1.1\,\textdegree/s) \\
+      $\mathrm{\sigma_{cf}}$   & Pitch, complementary filter & 0.02\,rad (1.1\textdegree) \\
+      $\mathrm{\sigma_{yaw}}$  & Yaw rate, gyroscope         & 0.0175\,rad/s (1.0\,\textdegree/s) \\
+      $\mathrm{\sigma_{D}}$    & Distance to the wall        & as reported by the sensor, at least 3\,mm \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+
+  \subsubsection{Initial State}
+
+  When the robot starts to balance, the wheel angles are set to zero, which
+  makes the starting point the origin of the position. The pitch and the pitch
+  rate are set to the measured values, and the position of the wall is
+  unknown. The initial estimate and covariance are
+  \begin{equation}
+    \mathrm{
+      \hat{\underline{x}}_{a,0} =
+        \begin{bmatrix}
+          0 & 0 & \mathrm{\theta_{b,cf}} & 0 & 0 & \mathrm{\dot{\theta}_{b,gyro}} & 0
+        \end{bmatrix}^T ,
+    }
+    \label{eq:kf-initial-state}
+  \end{equation}
+  \begin{equation}
+    \mathrm{
+      \underline{\underline{\Sigma}}_0 = diag \left(
+        10^{-6} , \, 10^{-6} , \, (3^\circ)^2 , \, 0.01 , \, 0.01 , \, (10^\circ\text{/s})^2 , \, 4
+      \right)
+    }
+    \label{eq:kf-initial-covariance}
+  \end{equation}
+  in SI units. The large variance of the wall, a standard deviation of 2\,m,
+  lets the first distance measurement set its position.
+
+  \subsubsection{Filter Steps}\label{sec:method-kf-steps}
+
+  In each cycle, the filter first predicts the state one sample ahead with
+  \eqref{eq:kf-model} and the covariance with
+  $\mathrm{\underline{\underline{\Sigma}}_k^- = \underline{\underline{A}}_a \underline{\underline{\Sigma}}_{k-1} \underline{\underline{A}}_a^T + \underline{\underline{W}}_k}$.
+  The measurements are then processed one at a time. Since
+  $\mathrm{\underline{\underline{V}}}$ is diagonal, this gives the same result
+  as the joint update in \cref{sec:bg-estimation}, but needs no matrix
+  inverse, which suits the single-precision floating-point unit of the
+  microcontroller. With $\mathrm{\underline{c}_j}$ the row of
+  $\mathrm{\underline{\underline{C}}}$ and $\mathrm{\sigma_j^2}$ the variance
+  of measurement $\mathrm{j}$, each update is
+  \begin{align}
+    \mathrm{s_j} &= \mathrm{\underline{c}_j \, \underline{\underline{\Sigma}} \, \underline{c}_j^T + \sigma_j^2 ,} \\
+    \mathrm{\underline{k}_j} &= \mathrm{\underline{\underline{\Sigma}} \, \underline{c}_j^T / s_j ,} \\
+    \mathrm{\hat{\underline{x}}_a} &\leftarrow \mathrm{\hat{\underline{x}}_a + \underline{k}_j \left( y_j - \underline{c}_j \, \hat{\underline{x}}_a \right) ,} \\
+    \mathrm{\underline{\underline{\Sigma}}} &\leftarrow \mathrm{\underline{\underline{\Sigma}} - \underline{k}_j \, \underline{c}_j \, \underline{\underline{\Sigma}} ,}
+    \label{eq:kf-scalar-update}
+  \end{align}
+  in the order pitch rate, pitch, yaw rate and distance. The covariance is
+  made symmetric again after each step, to keep rounding errors from building
+  up.
+
+  A distance measurement is used only if its innovation is within three
+  standard deviations,
+  $\mathrm{( y_4 - \underline{c}_4 \, \hat{\underline{x}}_a )^2 \le 9 \, s_4}$.
+  How the filter handles several rejected measurements in a row, which can
+  mean that the sensor sees another surface or that the estimated position has
+  drifted, is described in \cref{sec:fw-balance}.
+
+  \subsubsection{Delays}
+
+  The measurements are late. The low-pass filter of the MPU-6050 delays the
+  IMU readings by about one sample (\cref{sec:fw-balance}). The filter
+  therefore runs one sample behind: it is predicted with the voltage that was
+  applied one sample earlier, and after the update its estimate is predicted
+  one more sample with \eqref{eq:kf-model}, using the voltage applied since,
+  before it is given to the LQR. The distance measurement is about 25\,ms, or
+  $\mathrm{m \approx 5}$ samples, old when it arrives. It is therefore
+  compared with the distance the filter predicted for the time when it was
+  measured, $\mathrm{\hat{X}_{wall} + \hat{p}_{k-m}}$, where
+  $\mathrm{\hat{p}_{k-m} = \frac{l_w}{2} ( \hat{\theta}_{w_{left}} + \hat{\theta}_{w_{right}} )}$
+  is the estimated position $\mathrm{m}$ samples earlier, kept in a short
+  history. The difference is then applied to the current estimate.
+
+  \subsubsection{Observability}
+
+  Not all seven states can be recovered from the measurements. The yaw rate
+  only measures the difference between the wheel speeds, so the heading,
+  $\mathrm{\frac{l_w}{L} ( \theta_{w_{right}} - \theta_{w_{left}} )}$, can
+  only be found by integrating it and is known only relative to the start.
+  The distance only measures the sum of the position of the wall and that of
+  the robot: if both are moved by the same amount, all measurements stay the
+  same. The position is therefore only known relative to the starting point,
+  and without the distance sensor it is not observed at all, but follows from
+  the estimated wheel speeds by dead-reckoning. The wheel speeds themselves
+  can be estimated without encoders, since they enter the dynamics of the
+  pitch, which is measured: in \eqref{eq:method-ab-values}, the pitch
+  acceleration depends on the sum of the wheel speeds.
 
 \subsection{Mechanical Design}\label{sec:method-mechanical}
 
